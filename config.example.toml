@@ -1,0 +1,44 @@
+# warpr config, translated from ~/.config/warpd/config.
+# Copy to ~/.config/warpr/config.toml. Anything left out keeps warpd's default
+# (print them all with `warpr --dump-config`).
+
+[normal]
+acceleration = 8000
+
+[scroll]
+speed = 800
+max_speed = 2000
+acceleration = 1000
+deceleration = -18000
+
+[cursor]
+size = 20
+color = "#9cd365"
+
+[hints]
+alphabet = "werasdfcvjlk"
+font_size = 18
+border_radius = 0  # corner rounding in logical pixels; 0 is square
+# First remaining character / the rest, as yavcpdf's hint_key1 / hint_key2.
+key1 = { background = "#83a598", text = "#242424" }
+key2 = { background = "#fabd2f", text = "#242424" }
+
+[screenshot]
+selection = "#83a59840"
+accent = "#83a598"
+file = "~/Screenshots/%Y-%m-%d-%H%M%S-screenshot.png"
+command = "grim -g {geometry} {file}"
+notify = true
+
+[keys]
+exit = ["<C-c>"]
+hint_exit = ["<C-c>"]
+grid_keys = ["k", "l", "h", "j"]
+buttons = ["<space>", ",", "."]
+top = ["K"]
+bottom = ["J"]
+start = ["H"]
+end = ["L"]
+hint_activation = ["<A-x>"]
+activation = ["<A-c>"]
+screenshot_capture = ["y", "Y"]

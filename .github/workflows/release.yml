@@ -1,0 +1,80 @@
+name: Release
+
+# Push a tag such as v0.2.0 (matching the version in Cargo.toml) to build the binaries,
+# publish a GitHub release and update the warpr and warpr-bin AUR packages.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag against Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release
+      - name: Package
+        run: |
+          name="warpr-${GITHUB_REF_NAME#v}-${{ matrix.arch }}-linux"
+          mkdir -p "$name/completions"
+          cp target/release/warpr LICENSE README.md config.example.toml "$name/"
+          ./target/release/warpr --completions bash > "$name/completions/warpr.bash"
+          ./target/release/warpr --completions zsh > "$name/completions/_warpr"
+          ./target/release/warpr --completions fish > "$name/completions/warpr.fish"
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arch }}
+          path: warpr-*.tar.gz*
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: warpr-*.tar.gz*
+          generate_release_notes: true
+
+  aur:
+    needs: release
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [warpr, warpr-bin]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set the version
+        run: sed -i "s/^pkgver=.*/pkgver=${GITHUB_REF_NAME#v}/" packaging/aur/${{ matrix.package }}/PKGBUILD
+      - uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: ${{ matrix.package }}
+          pkgbuild: packaging/aur/${{ matrix.package }}/PKGBUILD
+          updpkgsums: true
+          commit_username: araaha
+          commit_email: ara.ahady@gmail.com
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ github.ref_name }}
