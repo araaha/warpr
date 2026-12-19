@@ -51,6 +51,9 @@ Default keys in normal mode: `h j k l` move (hold `a` to speed up, `d` to slow d
 click buttons 1–3, `C` centres the pointer, `n - /` click and exit, `v` drags, `e r` scroll, `x` hints, `g` grid, `p`
 prints the position, `Esc` exits.
 
+In grid mode the grid keys pick a cell, `w a s d` slide the box by half its size and `W A S D`
+keep one half of it; holding any of these keys repeats it.
+
 In screenshot mode the movement keys move one corner of the rectangle, `o` jumps to the other
 corner (hold it to keep swapping), `Ctrl-d` and `Ctrl-u` move the corner half a screen down or
 up, and `y` or `Y` takes the picture.

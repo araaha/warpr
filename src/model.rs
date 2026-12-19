@@ -71,7 +71,7 @@ impl Action {
 
     /// Actions that fire again on key repeat while their key is held.
     fn repeats(self) -> bool {
-        matches!(self, Action::Swap | Action::HalfPageDown | Action::HalfPageUp)
+        matches!(self, Action::Swap | Action::HalfPageDown | Action::HalfPageUp | Action::GridCell(_) | Action::GridMove(_) | Action::GridCut(_))
     }
 }
 
@@ -381,6 +381,9 @@ impl Model {
             },
             Mode::Grid => {
                 if let Feed::Fire(action) = self.maps.grid.feed(stroke) {
+                    if action.repeats() {
+                        self.repeating = Some((code, action));
+                    }
                     self.grid_action(action, &mut out);
                 }
             }
@@ -393,9 +396,12 @@ impl Model {
         let mut out = Vec::new();
         if let Some((held, action)) = self.repeating
             && held == code
-            && self.mode == Mode::Base
         {
-            self.base_action(action, &mut out);
+            match self.mode {
+                Mode::Base => self.base_action(action, &mut out),
+                Mode::Grid => self.grid_action(action, &mut out),
+                Mode::Hint => {}
+            }
         }
         out
     }
@@ -755,6 +761,26 @@ mod tests {
         assert_eq!((m.x, m.y), (900.0, 900.0));
         m.press(2, key("k")); // top left of that
         assert_eq!((m.x, m.y), (750.0, 750.0));
+    }
+
+    #[test]
+    fn holding_grid_keys_repeats() {
+        let mut m = model(Start::Grid, false);
+        m.press(1, key("k")); // top left quarter: 600×600 centred on 300,300
+        m.press(2, key("d"));
+        assert_eq!(m.x, 600.0);
+        m.repeat(2);
+        assert_eq!(m.x, 900.0, "holding the slide key repeats");
+        m.release(2);
+        assert!(m.repeat(2).is_empty(), "a released key stops repeating");
+        m.press(3, key("W"));
+        assert_eq!(m.grid.h, 300.0);
+        m.repeat(3);
+        assert_eq!(m.grid.h, 150.0, "holding the cut key repeats");
+        m.press(4, key("k"));
+        let (w, h) = (m.grid.w, m.grid.h);
+        m.repeat(4);
+        assert_eq!((m.grid.w, m.grid.h), (w / 2.0, h / 2.0), "holding a cell key repeats");
     }
 
     #[test]
