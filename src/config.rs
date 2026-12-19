@@ -248,6 +248,9 @@ pub struct Keys {
     pub screenshot_capture: Vec<String>,
     /// Screenshot mode: jump to the other corner.
     pub screenshot_swap: Vec<String>,
+    /// Screenshot mode: move the corner half the output's height; holding the key repeats it.
+    pub half_page_down: Vec<String>,
+    pub half_page_up: Vec<String>,
 }
 
 fn keys(list: &[&str]) -> Vec<String> {
@@ -293,6 +296,8 @@ impl Default for Keys {
             grid_cut_right: keys(&["D"]),
             screenshot_capture: keys(&["y", "Y"]),
             screenshot_swap: keys(&["o"]),
+            half_page_down: keys(&["<C-d>"]),
+            half_page_up: keys(&["<C-u>"]),
         }
     }
 }

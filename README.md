@@ -52,7 +52,8 @@ click buttons 1–3, `n - /` click and exit, `v` drags, `e r` scroll, `x` hints,
 prints the position, `Esc` exits.
 
 In screenshot mode the movement keys move one corner of the rectangle, `o` jumps to the other
-corner (hold it to keep swapping), and `y` or `Y` takes the picture.
+corner (hold it to keep swapping), `Ctrl-d` and `Ctrl-u` move the corner half a screen down or
+up, and `y` or `Y` takes the picture.
 
 `--oneshot --screenshot` suits scripts:
 

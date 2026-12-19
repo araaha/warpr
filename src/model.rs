@@ -43,6 +43,8 @@ pub enum Action {
     Decelerator,
     ScrollDown,
     ScrollUp,
+    HalfPageDown,
+    HalfPageUp,
     Button(u8),
     Oneshot(u8),
     Drag,
@@ -68,7 +70,7 @@ impl Action {
 
     /// Actions that fire again on key repeat while their key is held.
     fn repeats(self) -> bool {
-        matches!(self, Action::Swap)
+        matches!(self, Action::Swap | Action::HalfPageDown | Action::HalfPageUp)
     }
 }
 
@@ -166,6 +168,8 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
         Base::Screenshot => {
             bind(&mut b, "screenshot_capture", &k.screenshot_capture, Action::Capture)?;
             bind(&mut b, "screenshot_swap", &k.screenshot_swap, Action::Swap)?;
+            bind(&mut b, "half_page_down", &k.half_page_down, Action::HalfPageDown)?;
+            bind(&mut b, "half_page_up", &k.half_page_up, Action::HalfPageUp)?;
         }
     }
     bind(&mut b, "exit", &k.exit, Action::Exit)?;
@@ -501,6 +505,8 @@ impl Model {
                 out.push(Effect::Button { code: BTN_LEFT, pressed: self.dragging });
                 out.push(Effect::Redraw);
             }
+            Action::HalfPageDown => self.warp(self.x, self.y + h / 2.0, out),
+            Action::HalfPageUp => self.warp(self.x, self.y - h / 2.0, out),
             Action::Print => out.push(Effect::Print),
             Action::Hint => {
                 self.enter_hint();
@@ -829,6 +835,21 @@ mod tests {
         assert!(m.repeat(2).is_empty(), "other keys do not repeat");
         m.release(3);
         assert!(m.repeat(3).is_empty(), "a released key stops repeating");
+    }
+
+    #[test]
+    fn half_page_moves_the_corner_in_screenshot_mode() {
+        let mut m = model(Start::Screenshot, false);
+        m.press(1, key("<C-d>"));
+        assert_eq!((m.x, m.y), (600.0, 1200.0), "clamped to the far edge");
+        m.release(1);
+        m.press(2, key("<C-u>"));
+        assert_eq!(m.y, 600.0);
+        m.repeat(2);
+        assert_eq!(m.y, 0.0, "holding the key repeats");
+        assert_eq!(m.anchor, Some((600.0, 600.0)), "the first corner stays");
+        let mut n = model(Start::Normal, false);
+        assert!(n.press(1, key("<C-d>")).is_empty(), "not bound in normal mode");
     }
 
     #[test]
