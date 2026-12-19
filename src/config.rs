@@ -211,6 +211,8 @@ pub struct Keys {
     pub top: Vec<String>,
     pub middle: Vec<String>,
     pub bottom: Vec<String>,
+    /// Jump to the centre of the output.
+    pub center: Vec<String>,
     pub start: Vec<String>,
     pub end: Vec<String>,
     pub accelerator: Vec<String>,
@@ -268,6 +270,7 @@ impl Default for Keys {
             top: keys(&["H"]),
             middle: keys(&["M"]),
             bottom: keys(&["L"]),
+            center: keys(&["C"]),
             start: keys(&["0"]),
             end: keys(&["$"]),
             accelerator: keys(&["a"]),

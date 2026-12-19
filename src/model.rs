@@ -37,6 +37,7 @@ pub enum Action {
     Top,
     Middle,
     Bottom,
+    Center,
     Start,
     End,
     Accelerator,
@@ -141,6 +142,7 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
     bind(&mut b, "top", &k.top, Action::Top)?;
     bind(&mut b, "middle", &k.middle, Action::Middle)?;
     bind(&mut b, "bottom", &k.bottom, Action::Bottom)?;
+    bind(&mut b, "center", &k.center, Action::Center)?;
     bind(&mut b, "start", &k.start, Action::Start)?;
     bind(&mut b, "end", &k.end, Action::End)?;
     bind(&mut b, "accelerator", &k.accelerator, Action::Accelerator)?;
@@ -491,6 +493,7 @@ impl Model {
             Action::Top => self.warp(self.x, 0.0, out),
             Action::Middle => self.warp(self.x, h / 2.0, out),
             Action::Bottom => self.warp(self.x, h, out),
+            Action::Center => self.warp(w / 2.0, h / 2.0, out),
             Action::Start => self.warp(0.0, self.y, out),
             Action::End => self.warp(w, self.y, out),
             Action::Button(n) if self.oneshot => self.exit(n as i32, true, out),
@@ -850,6 +853,16 @@ mod tests {
         assert_eq!(m.anchor, Some((600.0, 600.0)), "the first corner stays");
         let mut n = model(Start::Normal, false);
         assert!(n.press(1, key("<C-d>")).is_empty(), "not bound in normal mode");
+    }
+
+    #[test]
+    fn center_jumps_to_the_middle_of_the_output() {
+        let mut m = model(Start::Normal, false);
+        m.press(1, key("H"));
+        m.release(1);
+        assert_eq!(m.x, 0.0);
+        m.press(3, key("C"));
+        assert_eq!((m.x, m.y), (m.width / 2.0, m.height / 2.0));
     }
 
     #[test]

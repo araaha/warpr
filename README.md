@@ -48,7 +48,7 @@ Bind the modes to keys in your compositor, for example in labwc's `rc.xml`:
 | `--completions SHELL` | Print a completion script for bash, zsh, fish, elvish or powershell. |
 
 Default keys in normal mode: `h j k l` move (hold `a` to speed up, `d` to slow down), `m , .`
-click buttons 1–3, `n - /` click and exit, `v` drags, `e r` scroll, `x` hints, `g` grid, `p`
+click buttons 1–3, `C` centres the pointer, `n - /` click and exit, `v` drags, `e r` scroll, `x` hints, `g` grid, `p`
 prints the position, `Esc` exits.
 
 In screenshot mode the movement keys move one corner of the rectangle, `o` jumps to the other
