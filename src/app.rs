@@ -748,10 +748,22 @@ impl LayerShellHandler for App {
                     self.entered_at,
                 ) {
                     Ok(m) => {
-                        // Grid start puts the pointer in the middle; the overlay's position in
-                        // the layout arrives with surface enter, so the move waits for that.
+                        // Grid start puts the pointer in the middle. The compositor's reports of
+                        // where the pointer was would only pull it back until the move lands.
                         self.pending_warp = self.start == Start::Grid;
+                        self.tracking |= self.pending_warp;
                         self.model = Some(m);
+                        // The move needs the overlay's place in the layout. With one output that
+                        // is known now; otherwise it waits for surface enter.
+                        if self.pending_warp && self.output.is_none() {
+                            let mut outputs = self.outputs.outputs();
+                            if let (Some(only), None) = (outputs.next(), outputs.next()) {
+                                self.output = Some(only);
+                            }
+                        }
+                        if self.output.is_some() {
+                            self.flush_warp();
+                        }
                     }
                     Err(e) => {
                         self.error = Some(e);
