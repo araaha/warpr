@@ -49,6 +49,7 @@ pub enum Action {
     Button(u8),
     Oneshot(u8),
     Drag,
+    Hover,
     Print,
     Hint,
     Grid,
@@ -131,6 +132,8 @@ pub enum Effect {
     },
     /// Vertical scroll by this many units, positive down.
     Scroll(f64),
+    /// Let the windows below see the pointer (and so hover) while it moves, or stop.
+    Hover(bool),
     /// Print the pointer position.
     Print,
     /// Leave with this status, printing the position first if `print`.
@@ -182,6 +185,7 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
             bind(&mut b, "scroll_up", &k.scroll_up, Action::ScrollUp)?;
             bind(&mut b, "print", &k.print, Action::Print)?;
             bind(&mut b, "drag", &k.drag, Action::Drag)?;
+            bind(&mut b, "hover", &k.hover, Action::Hover)?;
             for (i, seq) in buttons.iter().enumerate() {
                 b.bind(std::slice::from_ref(seq), Action::Button(i as u8 + 1));
             }
@@ -306,6 +310,8 @@ pub struct Model {
     scroll_speed: f64,
     scroll_dir: f64,
     pub dragging: bool,
+    /// The windows below get the pointer while it moves, so they show hover effects.
+    pub hovering: bool,
     pub anchor: Option<(f64, f64)>,
     /// Whether `x, y` is where the pointer really is. Until the compositor says so (or warpr gives
     /// up waiting), nothing is drawn at the guessed position, so the cursor never visibly jumps.
@@ -351,6 +357,7 @@ impl Model {
             scroll_speed: 0.0,
             scroll_dir: 0.0,
             dragging: false,
+            hovering: false,
             // Screenshot mode traces a rectangle from the starting point right away.
             anchor: (base == Base::Screenshot).then_some((x, y)),
             pointer_known: pointer.is_some(),
@@ -641,6 +648,11 @@ impl Model {
                 });
                 out.push(Effect::Redraw);
             }
+            Action::Hover => {
+                self.hovering = !self.hovering;
+                out.push(Effect::Hover(self.hovering));
+                out.push(Effect::Redraw);
+            }
             Action::HalfPageDown => self.warp(self.x, self.y + h / 2.0, out),
             Action::HalfPageUp => self.warp(self.x, self.y - h / 2.0, out),
             Action::Print => out.push(Effect::Print),
@@ -902,6 +914,21 @@ mod tests {
                 print: false
             }]
         );
+    }
+
+    #[test]
+    fn hover_toggles() {
+        let mut m = model(Start::Normal, false);
+        assert_eq!(
+            m.press(1, key("o")),
+            vec![Effect::Hover(true), Effect::Redraw]
+        );
+        assert!(m.hovering);
+        assert_eq!(
+            m.press(2, key("o")),
+            vec![Effect::Hover(false), Effect::Redraw]
+        );
+        assert!(!m.hovering);
     }
 
     #[test]

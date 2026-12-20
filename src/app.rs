@@ -361,15 +361,15 @@ impl App {
         self.send_motion();
     }
 
-    /// Takes pointer focus back, and so hides the cursor again, once no click, drag or scroll
-    /// needs the windows below.
+    /// Takes pointer focus back, and so hides the cursor again, once no click, drag, hover or
+    /// scroll needs the windows below.
     fn reclaim_pointer(&mut self) {
         if self.passthrough
             && self.done.is_none()
             && self
                 .model
                 .as_ref()
-                .is_some_and(|m| !m.dragging && !m.scrolling())
+                .is_some_and(|m| !m.dragging && !m.hovering && !m.scrolling())
         {
             self.set_passthrough(false);
         }
@@ -406,6 +406,7 @@ impl App {
                     vp.axis(self.time(), wl_pointer::Axis::VerticalScroll, amount);
                     vp.frame();
                 }
+                Effect::Hover(on) => self.set_passthrough(on),
                 Effect::Print => {
                     let (x, y) = self.global_point();
                     println!("{x} {y}");

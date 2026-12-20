@@ -263,6 +263,8 @@ pub struct Keys {
     /// Click and exit: left, middle, right.
     pub oneshot_buttons: Vec<String>,
     pub drag: Vec<String>,
+    /// Toggle hover: the windows below see the pointer as it moves.
+    pub hover: Vec<String>,
     pub print: Vec<String>,
     /// Enter hint mode from normal mode.
     pub hint: Vec<String>,
@@ -319,6 +321,7 @@ impl Default for Keys {
             buttons: keys(&["m", ",", "."]),
             oneshot_buttons: keys(&["n", "-", "/"]),
             drag: keys(&["v"]),
+            hover: keys(&["o"]),
             print: keys(&["p"]),
             hint: keys(&["x"]),
             grid: keys(&["g"]),
