@@ -47,7 +47,11 @@ fn draw_hints(canvas: &mut Canvas, font: &mut Font, model: &Model) {
     let px = h.font_size;
     let (ascent, descent) = font.vmetrics(px);
     // Every key gets a cell as wide as the widest character, so labels line up.
-    let char_w = model.alphabet().iter().map(|c| font.advance(*c, px)).fold(0.0, f32::max);
+    let char_w = model
+        .alphabet()
+        .iter()
+        .map(|c| font.advance(*c, px))
+        .fold(0.0, f32::max);
     let pad = (px * 0.2).round().max(2.0);
     let cell_w = char_w + pad * 2.0;
     let cell_h = (ascent - descent).ceil() + pad;
@@ -61,7 +65,15 @@ fn draw_hints(canvas: &mut Canvas, font: &mut Font, model: &Model) {
             let pair = if i == 0 { h.key1 } else { h.key2 };
             let corners: Corners = [i == 0, i == rest.len() - 1, i == rest.len() - 1, i == 0];
             let x = x0 + cell_w * i as f32;
-            canvas.fill_rounded(x, y0, cell_w, cell_h, h.border_radius, corners, pair.background);
+            canvas.fill_rounded(
+                x,
+                y0,
+                cell_w,
+                cell_h,
+                h.border_radius,
+                corners,
+                pair.background,
+            );
             let mut s = [0u8; 4];
             let text = c.encode_utf8(&mut s);
             let tx = x + (cell_w - font.advance(*c, px)) / 2.0;
@@ -90,7 +102,9 @@ fn draw_grid(canvas: &mut Canvas, model: &Model) {
 
 /// yavcpdf's visual block look: a tinted area, an accent outline and a square on each corner.
 fn draw_selection(canvas: &mut Canvas, model: &Model) {
-    let Some(area) = model.selection() else { return };
+    let Some(area) = model.selection() else {
+        return;
+    };
     let s = &model.config().screenshot;
     let (x, y, w, h) = (area.x as f32, area.y as f32, area.w as f32, area.h as f32);
     canvas.fill_rect(x, y, w, h, s.selection);
@@ -110,4 +124,3 @@ fn corner(canvas: &mut Canvas, x: f32, y: f32, side: f32, color: Color) {
         canvas.stroke_rect(l, t, side, side, OUTLINE, color);
     }
 }
-

@@ -59,7 +59,10 @@ fn main() {
         return;
     }
     if cli.dump_config {
-        print!("{}", toml::to_string(&Config::default()).expect("the default config serializes"));
+        print!(
+            "{}",
+            toml::to_string(&Config::default()).expect("the default config serializes")
+        );
         return;
     }
     let config = match Config::load(cli.config.as_deref()) {

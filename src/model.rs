@@ -66,12 +66,27 @@ pub enum Action {
 impl Action {
     /// Actions that last while their key is held.
     fn held(self) -> bool {
-        matches!(self, Action::Move(_) | Action::Accelerator | Action::Decelerator | Action::ScrollDown | Action::ScrollUp)
+        matches!(
+            self,
+            Action::Move(_)
+                | Action::Accelerator
+                | Action::Decelerator
+                | Action::ScrollDown
+                | Action::ScrollUp
+        )
     }
 
     /// Actions that fire again on key repeat while their key is held.
     fn repeats(self) -> bool {
-        matches!(self, Action::Swap | Action::HalfPageDown | Action::HalfPageUp | Action::GridCell(_) | Action::GridMove(_) | Action::GridCut(_))
+        matches!(
+            self,
+            Action::Swap
+                | Action::HalfPageDown
+                | Action::HalfPageUp
+                | Action::GridCell(_)
+                | Action::GridMove(_)
+                | Action::GridCut(_)
+        )
     }
 }
 
@@ -110,13 +125,19 @@ pub struct Area {
 pub enum Effect {
     /// The pointer should go to the model's position.
     Move,
-    Button { code: u32, pressed: bool },
+    Button {
+        code: u32,
+        pressed: bool,
+    },
     /// Vertical scroll by this many units, positive down.
     Scroll(f64),
     /// Print the pointer position.
     Print,
     /// Leave with this status, printing the position first if `print`.
-    Exit { code: i32, print: bool },
+    Exit {
+        code: i32,
+        print: bool,
+    },
     /// Take a screenshot of this area and leave.
     Capture(Area),
     Redraw,
@@ -131,10 +152,11 @@ struct Maps {
 fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
     let k = &cfg.keys;
     let mut b = Keymap::new();
-    let bind = |map: &mut Keymap<Action>, name: &str, list: &[String], action: Action| -> Result<()> {
-        map.bind(&parse_list(name, list)?, action);
-        Ok(())
-    };
+    let bind =
+        |map: &mut Keymap<Action>, name: &str, list: &[String], action: Action| -> Result<()> {
+            map.bind(&parse_list(name, list)?, action);
+            Ok(())
+        };
     bind(&mut b, "left", &k.left, Action::Move(Dir::Left))?;
     bind(&mut b, "down", &k.down, Action::Move(Dir::Down))?;
     bind(&mut b, "up", &k.up, Action::Move(Dir::Up))?;
@@ -168,9 +190,19 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
             }
         }
         Base::Screenshot => {
-            bind(&mut b, "screenshot_capture", &k.screenshot_capture, Action::Capture)?;
+            bind(
+                &mut b,
+                "screenshot_capture",
+                &k.screenshot_capture,
+                Action::Capture,
+            )?;
             bind(&mut b, "screenshot_swap", &k.screenshot_swap, Action::Swap)?;
-            bind(&mut b, "half_page_down", &k.half_page_down, Action::HalfPageDown)?;
+            bind(
+                &mut b,
+                "half_page_down",
+                &k.half_page_down,
+                Action::HalfPageDown,
+            )?;
             bind(&mut b, "half_page_up", &k.half_page_up, Action::HalfPageUp)?;
         }
     }
@@ -187,13 +219,48 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
         g.bind(std::slice::from_ref(seq), Action::GridCell(i));
     }
     bind(&mut g, "grid_up", &k.grid_up, Action::GridMove(Dir::Up))?;
-    bind(&mut g, "grid_down", &k.grid_down, Action::GridMove(Dir::Down))?;
-    bind(&mut g, "grid_left", &k.grid_left, Action::GridMove(Dir::Left))?;
-    bind(&mut g, "grid_right", &k.grid_right, Action::GridMove(Dir::Right))?;
-    bind(&mut g, "grid_cut_up", &k.grid_cut_up, Action::GridCut(Dir::Up))?;
-    bind(&mut g, "grid_cut_down", &k.grid_cut_down, Action::GridCut(Dir::Down))?;
-    bind(&mut g, "grid_cut_left", &k.grid_cut_left, Action::GridCut(Dir::Left))?;
-    bind(&mut g, "grid_cut_right", &k.grid_cut_right, Action::GridCut(Dir::Right))?;
+    bind(
+        &mut g,
+        "grid_down",
+        &k.grid_down,
+        Action::GridMove(Dir::Down),
+    )?;
+    bind(
+        &mut g,
+        "grid_left",
+        &k.grid_left,
+        Action::GridMove(Dir::Left),
+    )?;
+    bind(
+        &mut g,
+        "grid_right",
+        &k.grid_right,
+        Action::GridMove(Dir::Right),
+    )?;
+    bind(
+        &mut g,
+        "grid_cut_up",
+        &k.grid_cut_up,
+        Action::GridCut(Dir::Up),
+    )?;
+    bind(
+        &mut g,
+        "grid_cut_down",
+        &k.grid_cut_down,
+        Action::GridCut(Dir::Down),
+    )?;
+    bind(
+        &mut g,
+        "grid_cut_left",
+        &k.grid_cut_left,
+        Action::GridCut(Dir::Left),
+    )?;
+    bind(
+        &mut g,
+        "grid_cut_right",
+        &k.grid_cut_right,
+        Action::GridCut(Dir::Right),
+    )?;
     if base == Base::Normal {
         for (i, seq) in buttons.iter().enumerate() {
             g.bind(std::slice::from_ref(seq), Action::Button(i as u8 + 1));
@@ -202,12 +269,21 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
             g.bind(std::slice::from_ref(seq), Action::Oneshot(i as u8 + 1));
         }
     } else {
-        bind(&mut g, "screenshot_capture", &k.screenshot_capture, Action::Capture)?;
+        bind(
+            &mut g,
+            "screenshot_capture",
+            &k.screenshot_capture,
+            Action::Capture,
+        )?;
     }
     bind(&mut g, "activation", &k.activation, Action::Activation)?;
     bind(&mut g, "exit", &k.exit, Action::Exit)?;
     bind(&mut g, "grid_exit", &k.grid_exit, Action::GridExit)?;
-    Ok(Maps { base: b, hint: h, grid: g })
+    Ok(Maps {
+        base: b,
+        hint: h,
+        grid: g,
+    })
 }
 
 pub struct Model {
@@ -240,8 +316,19 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(cfg: Config, start: Start, oneshot: bool, width: f64, height: f64, pointer: Option<(f64, f64)>) -> Result<Self> {
-        let base = if start == Start::Screenshot { Base::Screenshot } else { Base::Normal };
+    pub fn new(
+        cfg: Config,
+        start: Start,
+        oneshot: bool,
+        width: f64,
+        height: f64,
+        pointer: Option<(f64, f64)>,
+    ) -> Result<Self> {
+        let base = if start == Start::Screenshot {
+            Base::Screenshot
+        } else {
+            Base::Normal
+        };
         let maps = build_maps(&cfg, base)?;
         let alphabet = cfg.hints.alphabet.chars().collect();
         let (x, y) = pointer.unwrap_or((width / 2.0, height / 2.0));
@@ -269,7 +356,12 @@ impl Model {
             pointer_known: pointer.is_some(),
             hints: Vec::new(),
             typed: Vec::new(),
-            grid: Area { x: 0.0, y: 0.0, w: width, h: height },
+            grid: Area {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            },
         };
         let mut ignored = Vec::new();
         match start {
@@ -297,7 +389,12 @@ impl Model {
         if self.mode == Mode::Hint {
             self.hints = hints::layout(&self.alphabet, width, height);
         }
-        self.grid = Area { x: self.grid.x * sx, y: self.grid.y * sy, w: self.grid.w * sx, h: self.grid.h * sy };
+        self.grid = Area {
+            x: self.grid.x * sx,
+            y: self.grid.y * sy,
+            w: self.grid.w * sx,
+            h: self.grid.h * sy,
+        };
     }
 
     /// The real pointer position, learned from the compositor before any movement.
@@ -319,7 +416,11 @@ impl Model {
     /// Keeps the pointer on the output. In screenshot mode it marks a corner between pixels, so it
     /// may sit on the far edge and a selection can include the last column and row.
     fn clamp(&mut self) {
-        let inset = if self.base == Base::Screenshot { 0.0 } else { 1.0 };
+        let inset = if self.base == Base::Screenshot {
+            0.0
+        } else {
+            1.0
+        };
         self.x = self.x.clamp(0.0, (self.width - inset).max(0.0));
         self.y = self.y.clamp(0.0, (self.height - inset).max(0.0));
     }
@@ -348,7 +449,13 @@ impl Model {
     }
 
     fn direction(&self) -> (f64, f64) {
-        let d = |a: Dir| if self.holding(Action::Move(a)) { 1.0 } else { 0.0 };
+        let d = |a: Dir| {
+            if self.holding(Action::Move(a)) {
+                1.0
+            } else {
+                0.0
+            }
+        };
         (d(Dir::Right) - d(Dir::Left), d(Dir::Down) - d(Dir::Up))
     }
 
@@ -452,7 +559,11 @@ impl Model {
             if self.holding(Action::Decelerator) {
                 self.speed = n.decelerator_speed;
             } else {
-                let a = if self.holding(Action::Accelerator) { n.accelerator_acceleration } else { n.acceleration };
+                let a = if self.holding(Action::Accelerator) {
+                    n.accelerator_acceleration
+                } else {
+                    n.acceleration
+                };
                 self.speed = (self.speed + a * dt).min(n.max_speed.max(n.speed));
             }
             let (x, y) = (self.x + dx * self.speed * dt, self.y + dy * self.speed * dt);
@@ -462,7 +573,8 @@ impl Model {
             let s = &self.cfg.scroll;
             let scrolling = self.holding(Action::ScrollDown) || self.holding(Action::ScrollUp);
             if scrolling {
-                self.scroll_speed = (self.scroll_speed + s.acceleration * dt).min(s.max_speed.max(s.speed));
+                self.scroll_speed =
+                    (self.scroll_speed + s.acceleration * dt).min(s.max_speed.max(s.speed));
             } else {
                 self.scroll_speed = (self.scroll_speed + s.deceleration.min(-1.0) * dt).max(0.0);
             }
@@ -476,18 +588,30 @@ impl Model {
     fn click(&mut self, n: u8, out: &mut Vec<Effect>) {
         if self.dragging {
             self.dragging = false;
-            out.push(Effect::Button { code: BTN_LEFT, pressed: false });
+            out.push(Effect::Button {
+                code: BTN_LEFT,
+                pressed: false,
+            });
             return;
         }
         let code = button_code(n);
-        out.push(Effect::Button { code, pressed: true });
-        out.push(Effect::Button { code, pressed: false });
+        out.push(Effect::Button {
+            code,
+            pressed: true,
+        });
+        out.push(Effect::Button {
+            code,
+            pressed: false,
+        });
     }
 
     fn exit(&mut self, code: i32, print: bool, out: &mut Vec<Effect>) {
         if self.dragging {
             self.dragging = false;
-            out.push(Effect::Button { code: BTN_LEFT, pressed: false });
+            out.push(Effect::Button {
+                code: BTN_LEFT,
+                pressed: false,
+            });
         }
         out.push(Effect::Exit { code, print });
     }
@@ -511,7 +635,10 @@ impl Model {
             Action::Drag => {
                 self.dragging = !self.dragging;
                 out.push(Effect::Move);
-                out.push(Effect::Button { code: BTN_LEFT, pressed: self.dragging });
+                out.push(Effect::Button {
+                    code: BTN_LEFT,
+                    pressed: self.dragging,
+                });
                 out.push(Effect::Redraw);
             }
             Action::HalfPageDown => self.warp(self.x, self.y + h / 2.0, out),
@@ -542,7 +669,12 @@ impl Model {
         let (ax, ay) = self.anchor?;
         let (x0, x1) = (ax.min(self.x).round(), ax.max(self.x).round());
         let (y0, y1) = (ay.min(self.y).round(), ay.max(self.y).round());
-        Some(Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+        Some(Area {
+            x: x0,
+            y: y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
     }
 
     fn enter_hint(&mut self) {
@@ -557,7 +689,12 @@ impl Model {
         self.held.clear();
         self.mode = Mode::Grid;
         self.maps.grid.clear();
-        self.grid = Area { x: 0.0, y: 0.0, w: self.width, h: self.height };
+        self.grid = Area {
+            x: 0.0,
+            y: 0.0,
+            w: self.width,
+            h: self.height,
+        };
         self.warp_grid(out);
     }
 
@@ -629,9 +766,17 @@ impl Model {
             Action::GridExit => self.leave_overlay(out),
             Action::Activation => self.return_to_base(out),
             Action::GridCell(i) => {
-                let (row, col) = ((i / self.cfg.grid.cols as usize) as f64, (i % self.cfg.grid.cols as usize) as f64);
+                let (row, col) = (
+                    (i / self.cfg.grid.cols as usize) as f64,
+                    (i % self.cfg.grid.cols as usize) as f64,
+                );
                 let (w, h) = (g.w / cols, g.h / rows);
-                self.grid = Area { x: g.x + col * w, y: g.y + row * h, w, h };
+                self.grid = Area {
+                    x: g.x + col * w,
+                    y: g.y + row * h,
+                    w,
+                    h,
+                };
                 self.warp_grid(out);
             }
             Action::GridMove(d) => {
@@ -648,9 +793,17 @@ impl Model {
             Action::GridCut(d) => {
                 self.grid = match d {
                     Dir::Up => Area { h: g.h / 2.0, ..g },
-                    Dir::Down => Area { y: g.y + g.h / 2.0, h: g.h / 2.0, ..g },
+                    Dir::Down => Area {
+                        y: g.y + g.h / 2.0,
+                        h: g.h / 2.0,
+                        ..g
+                    },
                     Dir::Left => Area { w: g.w / 2.0, ..g },
-                    Dir::Right => Area { x: g.x + g.w / 2.0, w: g.w / 2.0, ..g },
+                    Dir::Right => Area {
+                        x: g.x + g.w / 2.0,
+                        w: g.w / 2.0,
+                        ..g
+                    },
                 };
                 self.warp_grid(out);
             }
@@ -677,7 +830,11 @@ mod tests {
     use super::*;
 
     fn cfg() -> Config {
-        Config::from_str(&std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.toml")).unwrap()).unwrap()
+        Config::from_str(
+            &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.toml"))
+                .unwrap(),
+        )
+        .unwrap()
     }
 
     fn key(c: &str) -> Stroke {
@@ -690,8 +847,19 @@ mod tests {
 
     #[test]
     fn starts_at_pointer_or_centre() {
-        assert_eq!((model(Start::Normal, false).x, model(Start::Normal, false).y), (600.0, 600.0));
-        let m = Model::new(cfg(), Start::Normal, false, 100.0, 100.0, Some((10.0, 20.0))).unwrap();
+        assert_eq!(
+            (model(Start::Normal, false).x, model(Start::Normal, false).y),
+            (600.0, 600.0)
+        );
+        let m = Model::new(
+            cfg(),
+            Start::Normal,
+            false,
+            100.0,
+            100.0,
+            Some((10.0, 20.0)),
+        )
+        .unwrap();
         assert_eq!((m.x, m.y), (10.0, 20.0));
     }
 
@@ -714,14 +882,38 @@ mod tests {
         m.press(1, key("K"));
         assert_eq!(m.y, 0.0);
         let fx = m.press(2, key("<space>"));
-        assert_eq!(fx, vec![Effect::Button { code: BTN_LEFT, pressed: true }, Effect::Button { code: BTN_LEFT, pressed: false }]);
-        assert_eq!(m.press(3, key("<C-c>")), vec![Effect::Exit { code: 0, print: false }]);
+        assert_eq!(
+            fx,
+            vec![
+                Effect::Button {
+                    code: BTN_LEFT,
+                    pressed: true
+                },
+                Effect::Button {
+                    code: BTN_LEFT,
+                    pressed: false
+                }
+            ]
+        );
+        assert_eq!(
+            m.press(3, key("<C-c>")),
+            vec![Effect::Exit {
+                code: 0,
+                print: false
+            }]
+        );
     }
 
     #[test]
     fn oneshot_buttons_print_instead_of_clicking() {
         let mut m = model(Start::Normal, true);
-        assert_eq!(m.press(1, key(".")), vec![Effect::Exit { code: 3, print: true }]);
+        assert_eq!(
+            m.press(1, key(".")),
+            vec![Effect::Exit {
+                code: 3,
+                print: true
+            }]
+        );
     }
 
     #[test]
@@ -740,7 +932,10 @@ mod tests {
         let mut m = model(Start::Hint, true);
         m.press(1, key("w"));
         let fx = m.press(2, key("w"));
-        assert!(fx.contains(&Effect::Exit { code: 0, print: true }));
+        assert!(fx.contains(&Effect::Exit {
+            code: 0,
+            print: true
+        }));
     }
 
     #[test]
@@ -780,7 +975,11 @@ mod tests {
         m.press(4, key("k"));
         let (w, h) = (m.grid.w, m.grid.h);
         m.repeat(4);
-        assert_eq!((m.grid.w, m.grid.h), (w / 2.0, h / 2.0), "holding a cell key repeats");
+        assert_eq!(
+            (m.grid.w, m.grid.h),
+            (w / 2.0, h / 2.0),
+            "holding a cell key repeats"
+        );
     }
 
     #[test]
@@ -806,7 +1005,11 @@ mod tests {
         for (code, k) in [(1, "p"), (2, "e"), (3, "r")] {
             let mut out = m.press(code, key(k));
             out.extend(m.tick(0.1));
-            assert!(!out.iter().any(|e| matches!(e, Effect::Print | Effect::Scroll(_))), "{k}");
+            assert!(
+                !out.iter()
+                    .any(|e| matches!(e, Effect::Print | Effect::Scroll(_))),
+                "{k}"
+            );
         }
     }
 
@@ -827,14 +1030,29 @@ mod tests {
         let mut m = model(Start::Screenshot, false);
         assert_eq!(m.anchor, Some((600.0, 600.0)));
         m.set_pointer(500.0, 500.0);
-        assert_eq!(m.anchor, Some((500.0, 500.0)), "the real pointer position is the first corner");
+        assert_eq!(
+            m.anchor,
+            Some((500.0, 500.0)),
+            "the real pointer position is the first corner"
+        );
         // A zero-sized selection is ignored.
         assert!(m.press(1, key("y")).is_empty());
         m.press(2, key("H"));
         m.press(3, key("K"));
         let fx = m.press(4, key("Y"));
-        assert_eq!(fx, vec![Effect::Capture(Area { x: 0.0, y: 0.0, w: 500.0, h: 500.0 })]);
-        assert!(m.press(5, key("<space>")).is_empty(), "space no longer marks");
+        assert_eq!(
+            fx,
+            vec![Effect::Capture(Area {
+                x: 0.0,
+                y: 0.0,
+                w: 500.0,
+                h: 500.0
+            })]
+        );
+        assert!(
+            m.press(5, key("<space>")).is_empty(),
+            "space no longer marks"
+        );
     }
 
     #[test]
@@ -848,7 +1066,10 @@ mod tests {
         m.press(6, key("k"));
         assert_eq!(m.mode, Mode::Base);
         assert_eq!(m.base, Base::Screenshot);
-        assert!(m.anchor.is_some(), "jumping with a hint keeps the first corner");
+        assert!(
+            m.anchor.is_some(),
+            "jumping with a hint keeps the first corner"
+        );
     }
 
     #[test]
@@ -878,7 +1099,10 @@ mod tests {
         assert_eq!(m.y, 0.0, "holding the key repeats");
         assert_eq!(m.anchor, Some((600.0, 600.0)), "the first corner stays");
         let mut n = model(Start::Normal, false);
-        assert!(n.press(1, key("<C-d>")).is_empty(), "not bound in normal mode");
+        assert!(
+            n.press(1, key("<C-d>")).is_empty(),
+            "not bound in normal mode"
+        );
     }
 
     #[test]

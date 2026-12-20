@@ -97,10 +97,18 @@ impl Font {
             }
             file.into()
         };
-        let data = std::fs::read(&path).with_context(|| format!("reading font {}", path.display()))?;
-        let font = FontVec::try_from_vec(data).map_err(|e| anyhow::anyhow!("loading font {}: {e}", path.display()))?;
-        let em_to_scale = font.units_per_em().map_or(1.0, |upem| font.height_unscaled() / upem);
-        Ok(Self { font, em_to_scale, glyphs: HashMap::new() })
+        let data =
+            std::fs::read(&path).with_context(|| format!("reading font {}", path.display()))?;
+        let font = FontVec::try_from_vec(data)
+            .map_err(|e| anyhow::anyhow!("loading font {}: {e}", path.display()))?;
+        let em_to_scale = font
+            .units_per_em()
+            .map_or(1.0, |upem| font.height_unscaled() / upem);
+        Ok(Self {
+            font,
+            em_to_scale,
+            glyphs: HashMap::new(),
+        })
     }
 
     fn scale(&self, px: f32) -> PxScale {
@@ -114,8 +122,17 @@ impl Font {
         self.glyphs.entry(key).or_insert_with(|| {
             let id = font.glyph_id(c);
             let advance = font.as_scaled(scale).h_advance(id);
-            let empty = Glyph { left: 0, top: 0, width: 0, height: 0, advance, coverage: Vec::new() };
-            let Some(outline) = font.outline_glyph(id.with_scale_and_position(scale, point(0.0, 0.0))) else {
+            let empty = Glyph {
+                left: 0,
+                top: 0,
+                width: 0,
+                height: 0,
+                advance,
+                coverage: Vec::new(),
+            };
+            let Some(outline) =
+                font.outline_glyph(id.with_scale_and_position(scale, point(0.0, 0.0)))
+            else {
                 return empty;
             };
             let bounds = outline.px_bounds();
@@ -126,7 +143,14 @@ impl Font {
                     *px = (cov.clamp(0.0, 1.0) * 255.0).round() as u8;
                 }
             });
-            Glyph { left: bounds.min.x as i32, top: bounds.min.y as i32, width, height, advance, coverage }
+            Glyph {
+                left: bounds.min.x as i32,
+                top: bounds.min.y as i32,
+                width,
+                height,
+                advance,
+                coverage,
+            }
         })
     }
 
@@ -164,7 +188,12 @@ impl Damage {
 
     pub fn union(a: Option<Self>, b: Option<Self>) -> Option<Self> {
         match (a, b) {
-            (Some(a), Some(b)) => Some(Self { x0: a.x0.min(b.x0), y0: a.y0.min(b.y0), x1: a.x1.max(b.x1), y1: a.y1.max(b.y1) }),
+            (Some(a), Some(b)) => Some(Self {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            }),
             (a, b) => a.or(b),
         }
     }
@@ -200,7 +229,12 @@ fn paint(color: Color) -> Paint<'static> {
 impl<'a> Canvas<'a> {
     pub fn new(bytes: &'a mut [u8], width: u32, height: u32, scale: f32) -> Self {
         let pixmap = PixmapMut::from_bytes(bytes, width, height).expect("buffer matches its size");
-        Self { pixmap, scale, drawn: None, transparent: false }
+        Self {
+            pixmap,
+            scale,
+            drawn: None,
+            transparent: false,
+        }
     }
 
     /// Declares that the buffer is transparent apart from what this canvas draws, so large fills
@@ -211,7 +245,9 @@ impl<'a> Canvas<'a> {
 
     /// Makes `area` fully transparent.
     pub fn clear(&mut self, area: Damage) {
-        let Some(area) = self.clip(area.x0, area.y0, area.x1, area.y1) else { return };
+        let Some(area) = self.clip(area.x0, area.y0, area.x1, area.y1) else {
+            return;
+        };
         let stride = self.pixmap.width() as usize * 4;
         let (x0, x1) = (area.x0 as usize * 4, area.x1 as usize * 4);
         let data = self.pixmap.data_mut();
@@ -272,14 +308,18 @@ impl<'a> Canvas<'a> {
             return false;
         }
         let [x0, y0, x1, y1] = edges.map(|e| e.round() as i32);
-        let Some(area) = self.clip(x0, y0, x1, y1) else { return true };
+        let Some(area) = self.clip(x0, y0, x1, y1) else {
+            return true;
+        };
         // Premultiplied, in the buffer's byte order (b, g, r, a).
         let a = color.a as u32;
         let pm = |c: u8| ((c as u32 * a + 127) / 255) as u8;
         let src = u32::from_le_bytes([pm(color.b), pm(color.g), pm(color.r), color.a]);
         let inv = 255 - a;
         // On pixels known to be transparent, source over is the source itself.
-        let replace = inv == 0 || (self.transparent && Damage::new(x0, y0, x1, y1).is_none_or(|r| !r.overlaps(self.drawn)));
+        let replace = inv == 0
+            || (self.transparent
+                && Damage::new(x0, y0, x1, y1).is_none_or(|r| !r.overlaps(self.drawn)));
         if bytemuck::try_cast_slice_mut::<u8, u32>(self.pixmap.data_mut()).is_err() {
             // Wayland shared memory is page aligned, so this only happens to odd test buffers.
             return false;
@@ -310,25 +350,46 @@ impl<'a> Canvas<'a> {
     /// A rectangle outline whose stroke lies inside `x, y, w, h`.
     pub fn stroke_rect_inside(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
         let half = width / 2.0;
-        let Some(rect) = Rect::from_xywh(x + half, y + half, w - width, h - width) else { return };
+        let Some(rect) = Rect::from_xywh(x + half, y + half, w - width, h - width) else {
+            return;
+        };
         let path = PathBuilder::from_rect(rect);
-        let stroke = Stroke { width, ..Stroke::default() };
+        let stroke = Stroke {
+            width,
+            ..Stroke::default()
+        };
         let t = self.transform();
-        self.pixmap.stroke_path(&path, &paint(color), &stroke, t, None);
+        self.pixmap
+            .stroke_path(&path, &paint(color), &stroke, t, None);
         self.touch_logical(x, y, w, h, 0.0);
     }
 
     /// A rectangle outline centred on its edges.
     pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32, width: f32, color: Color) {
-        let Some(rect) = Rect::from_xywh(x, y, w, h) else { return };
+        let Some(rect) = Rect::from_xywh(x, y, w, h) else {
+            return;
+        };
         let path = PathBuilder::from_rect(rect);
-        let stroke = Stroke { width, ..Stroke::default() };
+        let stroke = Stroke {
+            width,
+            ..Stroke::default()
+        };
         let t = self.transform();
-        self.pixmap.stroke_path(&path, &paint(color), &stroke, t, None);
+        self.pixmap
+            .stroke_path(&path, &paint(color), &stroke, t, None);
         self.touch_logical(x, y, w, h, width / 2.0);
     }
 
-    pub fn fill_rounded(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, corners: Corners, color: Color) {
+    pub fn fill_rounded(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        corners: Corners,
+        color: Color,
+    ) {
         let r = radius.min(w / 2.0).min(h / 2.0).max(0.0);
         if r == 0.0 || !corners.contains(&true) {
             return self.fill_rect(x, y, w, h, color);
@@ -347,20 +408,36 @@ impl<'a> Canvas<'a> {
         pb.close();
         if let Some(path) = pb.finish() {
             let t = self.transform();
-            self.pixmap.fill_path(&path, &paint(color), FillRule::Winding, t, None);
+            self.pixmap
+                .fill_path(&path, &paint(color), FillRule::Winding, t, None);
             self.touch_logical(x, y, w, h, 0.0);
         }
     }
 
     /// Draws `text` with its left end at `x` and its baseline at `baseline`, `px` tall (logical).
-    pub fn text(&mut self, font: &mut Font, text: &str, x: f32, baseline: f32, px: f32, color: Color) {
+    pub fn text(
+        &mut self,
+        font: &mut Font,
+        text: &str,
+        x: f32,
+        baseline: f32,
+        px: f32,
+        color: Color,
+    ) {
         let s = self.scale;
         let dpx = px * s;
         let mut pen = x * s;
         let base = (baseline * s).round() as i32;
         for c in text.chars() {
             let g = font.glyph(c, dpx);
-            self.blit(pen.round() as i32 + g.left, base + g.top, g.width, g.height, &g.coverage, color);
+            self.blit(
+                pen.round() as i32 + g.left,
+                base + g.top,
+                g.width,
+                g.height,
+                &g.coverage,
+                color,
+            );
             pen += g.advance;
         }
     }
@@ -419,7 +496,10 @@ mod tests {
         canvas.fill_rect(4.0, 4.0, 2.0, 2.0, Color::rgb(0xffffff));
         let drawn = canvas.drawn().unwrap();
         assert!(drawn.x0 <= 4 && drawn.y0 <= 4 && drawn.x1 >= 6 && drawn.y1 >= 6);
-        assert!(drawn.width() <= 6, "only the square and its edge: {drawn:?}");
+        assert!(
+            drawn.width() <= 6,
+            "only the square and its edge: {drawn:?}"
+        );
         canvas.clear(drawn);
         assert!(bytes.iter().all(|b| *b == 0));
     }
@@ -442,14 +522,32 @@ mod tests {
         let mut bytes = vec![0u8; 4 * 4 * 4];
         let mut canvas = Canvas::new(&mut bytes, 4, 4, 2.0);
         canvas.fill_rect(0.0, 0.0, 1.0, 1.0, Color::rgb(0xffffff));
-        assert_eq!(bytes[(4 + 1) * 4 + 3], 0xff, "pixel (1,1) is covered at scale 2");
+        assert_eq!(
+            bytes[(4 + 1) * 4 + 3],
+            0xff,
+            "pixel (1,1) is covered at scale 2"
+        );
         assert_eq!(bytes[(2 * 4 + 2) * 4 + 3], 0, "pixel (2,2) is not");
     }
 
     #[test]
     fn aligned_fill_matches_tiny_skia() {
         let (w, h) = (16u32, 8u32);
-        let colors = [Color { r: 0x83, g: 0xa5, b: 0x98, a: 0x40 }, Color { r: 0x10, g: 0xf0, b: 0x80, a: 0xc0 }, Color::rgb(0xfabd2f)];
+        let colors = [
+            Color {
+                r: 0x83,
+                g: 0xa5,
+                b: 0x98,
+                a: 0x40,
+            },
+            Color {
+                r: 0x10,
+                g: 0xf0,
+                b: 0x80,
+                a: 0xc0,
+            },
+            Color::rgb(0xfabd2f),
+        ];
         for transparent in [false, true] {
             for top in colors {
                 let mut fast = vec![0u32; (w * h) as usize];
@@ -459,7 +557,10 @@ mod tests {
                     if transparent {
                         canvas.assume_transparent();
                     }
-                    for (rect, color) in [((1.0, 1.0, 4.0, 2.0), colors[0]), ((2.0, 0.5, 4.0, 3.0), top)] {
+                    for (rect, color) in [
+                        ((1.0, 1.0, 4.0, 2.0), colors[0]),
+                        ((2.0, 0.5, 4.0, 3.0), top),
+                    ] {
                         let (x, y, rw, rh) = rect;
                         if use_fast {
                             canvas.fill_rect(x, y, rw, rh, color);

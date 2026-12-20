@@ -18,15 +18,27 @@ pub struct Color {
 
 impl Color {
     pub const fn rgb(hex: u32) -> Self {
-        Self { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
+        Self {
+            r: (hex >> 16) as u8,
+            g: (hex >> 8) as u8,
+            b: hex as u8,
+            a: 255,
+        }
     }
 
     pub const fn rgba(hex: u32) -> Self {
-        Self { r: (hex >> 24) as u8, g: (hex >> 16) as u8, b: (hex >> 8) as u8, a: hex as u8 }
+        Self {
+            r: (hex >> 24) as u8,
+            g: (hex >> 16) as u8,
+            b: (hex >> 8) as u8,
+            a: hex as u8,
+        }
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let hex = text.strip_prefix('#').ok_or_else(|| format!("colour \"{text}\" must start with #"))?;
+        let hex = text
+            .strip_prefix('#')
+            .ok_or_else(|| format!("colour \"{text}\" must start with #"))?;
         let value = u32::from_str_radix(hex, 16).map_err(|_| format!("bad colour \"{text}\""))?;
         match hex.len() {
             6 => Ok(Self::rgb(value)),
@@ -90,7 +102,13 @@ pub struct Normal {
 
 impl Default for Normal {
     fn default() -> Self {
-        Self { speed: 220.0, max_speed: 1600.0, acceleration: 700.0, accelerator_acceleration: 2900.0, decelerator_speed: 50.0 }
+        Self {
+            speed: 220.0,
+            max_speed: 1600.0,
+            acceleration: 700.0,
+            accelerator_acceleration: 2900.0,
+            decelerator_speed: 50.0,
+        }
     }
 }
 
@@ -107,7 +125,12 @@ pub struct Scroll {
 
 impl Default for Scroll {
     fn default() -> Self {
-        Self { speed: 300.0, max_speed: 9000.0, acceleration: 1600.0, deceleration: -3400.0 }
+        Self {
+            speed: 300.0,
+            max_speed: 9000.0,
+            acceleration: 1600.0,
+            deceleration: -3400.0,
+        }
     }
 }
 
@@ -121,7 +144,10 @@ pub struct Cursor {
 
 impl Default for Cursor {
     fn default() -> Self {
-        Self { size: 7.0, color: Color::rgb(0xff4500) }
+        Self {
+            size: 7.0,
+            color: Color::rgb(0xff4500),
+        }
     }
 }
 
@@ -149,8 +175,14 @@ impl Default for Hints {
             font: "monospace".into(),
             font_size: 20.0,
             border_radius: 0.0,
-            key1: Pair { background: Color::rgb(0x1c1c1e), text: Color::rgb(0xa1aba7) },
-            key2: Pair { background: Color::rgb(0x1c1c1e), text: Color::rgb(0xa1aba7) },
+            key1: Pair {
+                background: Color::rgb(0x1c1c1e),
+                text: Color::rgb(0xa1aba7),
+            },
+            key2: Pair {
+                background: Color::rgb(0x1c1c1e),
+                text: Color::rgb(0xa1aba7),
+            },
         }
     }
 }
@@ -168,7 +200,14 @@ pub struct Grid {
 
 impl Default for Grid {
     fn default() -> Self {
-        Self { rows: 2, cols: 2, line_width: 4.0, color: Color::rgb(0x1c1c1e), border_width: 0.0, border_color: Color::rgb(0xffffff) }
+        Self {
+            rows: 2,
+            cols: 2,
+            line_width: 4.0,
+            color: Color::rgb(0x1c1c1e),
+            border_width: 0.0,
+            border_color: Color::rgb(0xffffff),
+        }
     }
 }
 
@@ -307,14 +346,18 @@ impl Default for Keys {
 
 /// Parses every sequence of a binding list, naming the option in errors.
 pub fn parse_list(name: &str, list: &[String]) -> Result<Vec<Vec<Stroke>>> {
-    list.iter().map(|s| parse_sequence(s).map_err(|e| anyhow::anyhow!("keys.{name}: {e}"))).collect()
+    list.iter()
+        .map(|s| parse_sequence(s).map_err(|e| anyhow::anyhow!("keys.{name}: {e}")))
+        .collect()
 }
 
 impl Config {
     pub fn default_path() -> PathBuf {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+            });
         base.join("warpr/config.toml")
     }
 
@@ -326,7 +369,9 @@ impl Config {
         };
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
-            Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if !explicit && e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
             Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
         };
         let config = Self::from_str(&text).with_context(|| format!("in {}", path.display()))?;
@@ -350,18 +395,30 @@ impl Config {
         if self.grid.rows == 0 || self.grid.cols == 0 {
             bail!("grid.rows and grid.cols must be at least 1");
         }
-        let cells = self.grid.rows.checked_mul(self.grid.cols).context("grid.rows × grid.cols is too large")? as usize;
+        let cells = self
+            .grid
+            .rows
+            .checked_mul(self.grid.cols)
+            .context("grid.rows × grid.cols is too large")? as usize;
         if self.keys.grid_keys.len() != cells {
-            bail!("keys.grid_keys needs {cells} entries (grid.rows × grid.cols), has {}", self.keys.grid_keys.len());
+            bail!(
+                "keys.grid_keys needs {cells} entries (grid.rows × grid.cols), has {}",
+                self.keys.grid_keys.len()
+            );
         }
         if self.keys.buttons.len() > 3 || self.keys.oneshot_buttons.len() > 3 {
-            bail!("keys.buttons and keys.oneshot_buttons take at most 3 entries (left, middle, right)");
+            bail!(
+                "keys.buttons and keys.oneshot_buttons take at most 3 entries (left, middle, right)"
+            );
         }
         let motion = [
             ("normal.speed", self.normal.speed),
             ("normal.max_speed", self.normal.max_speed),
             ("normal.acceleration", self.normal.acceleration),
-            ("normal.accelerator_acceleration", self.normal.accelerator_acceleration),
+            (
+                "normal.accelerator_acceleration",
+                self.normal.accelerator_acceleration,
+            ),
             ("normal.decelerator_speed", self.normal.decelerator_speed),
             ("scroll.speed", self.scroll.speed),
             ("scroll.max_speed", self.scroll.max_speed),
@@ -375,7 +432,12 @@ impl Config {
         let sizes = [
             ("hints.font_size", self.hints.font_size, true, 512.0),
             ("cursor.size", self.cursor.size, true, 512.0),
-            ("hints.border_radius", self.hints.border_radius, false, 512.0),
+            (
+                "hints.border_radius",
+                self.hints.border_radius,
+                false,
+                512.0,
+            ),
             ("grid.line_width", self.grid.line_width, false, 256.0),
             ("grid.border_width", self.grid.border_width, false, 256.0),
         ];
@@ -432,7 +494,15 @@ mod tests {
 
     #[test]
     fn colours() {
-        assert_eq!(Color::parse("#9cd365").unwrap(), Color { r: 0x9c, g: 0xd3, b: 0x65, a: 255 });
+        assert_eq!(
+            Color::parse("#9cd365").unwrap(),
+            Color {
+                r: 0x9c,
+                g: 0xd3,
+                b: 0x65,
+                a: 255
+            }
+        );
         assert_eq!(Color::parse("#9cd365aa").unwrap().a, 0xaa);
         assert!(Color::parse("9cd365").is_err());
         assert!(Color::parse("#9cd").is_err());
@@ -462,9 +532,15 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.toml")).unwrap();
+        let text =
+            std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/config.example.toml"))
+                .unwrap();
         let c = Config::from_str(&text).unwrap();
-        for (name, list) in [("exit", &c.keys.exit), ("grid_keys", &c.keys.grid_keys), ("buttons", &c.keys.buttons)] {
+        for (name, list) in [
+            ("exit", &c.keys.exit),
+            ("grid_keys", &c.keys.grid_keys),
+            ("buttons", &c.keys.buttons),
+        ] {
             parse_list(name, list).unwrap();
         }
     }

@@ -13,8 +13,8 @@ use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm,
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
+    delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -25,7 +25,10 @@ use smithay_client_toolkit::{
     },
     shell::{
         WaylandSurface,
-        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
+            LayerSurfaceConfigure,
+        },
     },
     shm::{
         Shm, ShmHandler,
@@ -38,7 +41,8 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
-    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+    zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1,
+    zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
 use crate::config::{Config, Screenshot, expand_home};
@@ -128,7 +132,10 @@ fn debug_start() -> Option<Instant> {
 /// With `WARPR_DEBUG` set, prints how long after launch a step finished.
 fn trace(step: &str) {
     if let Some(start) = debug_start() {
-        eprintln!("warpr: {:>7.1} ms  {step}", start.elapsed().as_secs_f64() * 1000.0);
+        eprintln!(
+            "warpr: {:>7.1} ms  {step}",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
     }
 }
 
@@ -141,10 +148,12 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
     let qh = queue.handle();
 
     let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor is missing")?;
-    let layer_shell = LayerShell::bind(&globals, &qh).context("the compositor has no wlr-layer-shell")?;
+    let layer_shell =
+        LayerShell::bind(&globals, &qh).context("the compositor has no wlr-layer-shell")?;
     let shm = Shm::bind(&globals, &qh).context("wl_shm is missing")?;
-    let manager: ZwlrVirtualPointerManagerV1 =
-        globals.bind(&qh, 1..=2, ()).context("the compositor has no wlr-virtual-pointer")?;
+    let manager: ZwlrVirtualPointerManagerV1 = globals
+        .bind(&qh, 1..=2, ())
+        .context("the compositor has no wlr-virtual-pointer")?;
     let seats = SeatState::new(&globals, &qh);
     let seat = seats.seats().next();
     let pointer_device = manager.create_virtual_pointer(seat.as_ref(), &qh, ());
@@ -207,12 +216,18 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
         .map_err(|e| anyhow::anyhow!("watching the Wayland socket: {}", e.error))?;
 
     while app.done.is_none() && app.error.is_none() {
-        let animate = app.model.as_ref().is_some_and(Model::animating).then(|| Duration::from_millis(4));
+        let animate = app
+            .model
+            .as_ref()
+            .is_some_and(Model::animating)
+            .then(|| Duration::from_millis(4));
         let timeout = match (animate, app.pointer_wait()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        event_loop.dispatch(timeout, &mut app).context("Wayland connection")?;
+        event_loop
+            .dispatch(timeout, &mut app)
+            .context("Wayland connection")?;
         app.tick(&qh);
     }
     if app.error.is_none() && matches!(app.done, Some(Done::Capture(_))) {
@@ -235,7 +250,9 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
 /// Holds `$XDG_RUNTIME_DIR/warpr.lock` so that a second warpr does not stack another overlay
 /// that fights the first for the keyboard. The lock goes with the process.
 fn single_instance() -> Result<Option<std::fs::File>> {
-    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else { return Ok(None) };
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) else {
+        return Ok(None);
+    };
     let path = std::path::Path::new(&dir).join("warpr.lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
@@ -246,7 +263,9 @@ fn single_instance() -> Result<Option<std::fs::File>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(std::fs::TryLockError::WouldBlock) => bail!("warpr is already running"),
-        Err(std::fs::TryLockError::Error(e)) => Err(e).with_context(|| format!("locking {}", path.display())),
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("locking {}", path.display()))
+        }
     }
 }
 
@@ -257,7 +276,11 @@ impl App {
 
     /// The overlay's top-left corner in the compositor's layout.
     fn origin(&self) -> (f64, f64) {
-        let pos = self.output.as_ref().and_then(|o| self.outputs.info(o)).and_then(|i| i.logical_position);
+        let pos = self
+            .output
+            .as_ref()
+            .and_then(|o| self.outputs.info(o))
+            .and_then(|i| i.logical_position);
         pos.map_or((0.0, 0.0), |(x, y)| (x as f64, y as f64))
     }
 
@@ -265,15 +288,24 @@ impl App {
     fn layout_box(&self) -> (f64, f64, f64, f64) {
         let mut b: Option<(i32, i32, i32, i32)> = None;
         for o in self.outputs.outputs() {
-            let Some(info) = self.outputs.info(&o) else { continue };
-            let (Some((x, y)), Some((w, h))) = (info.logical_position, info.logical_size) else { continue };
+            let Some(info) = self.outputs.info(&o) else {
+                continue;
+            };
+            let (Some((x, y)), Some((w, h))) = (info.logical_position, info.logical_size) else {
+                continue;
+            };
             b = Some(match b {
                 None => (x, y, x + w, y + h),
                 Some((x0, y0, x1, y1)) => (x0.min(x), y0.min(y), x1.max(x + w), y1.max(y + h)),
             });
         }
         let (x0, y0, x1, y1) = b.unwrap_or((0, 0, self.width as i32, self.height as i32));
-        (x0 as f64, y0 as f64, (x1 - x0).max(1) as f64, (y1 - y0).max(1) as f64)
+        (
+            x0 as f64,
+            y0 as f64,
+            (x1 - x0).max(1) as f64,
+            (y1 - y0).max(1) as f64,
+        )
     }
 
     fn global_point(&self) -> (i64, i64) {
@@ -289,7 +321,13 @@ impl App {
         let x = ((ox + m.x - bx) * SUBPIXEL).clamp(0.0, bw * SUBPIXEL - 1.0) as u32;
         let y = ((oy + m.y - by) * SUBPIXEL).clamp(0.0, bh * SUBPIXEL - 1.0) as u32;
         let vp = &self.pointer_device;
-        vp.motion_absolute(self.time(), x, y, (bw * SUBPIXEL) as u32, (bh * SUBPIXEL) as u32);
+        vp.motion_absolute(
+            self.time(),
+            x,
+            y,
+            (bw * SUBPIXEL) as u32,
+            (bh * SUBPIXEL) as u32,
+        );
         vp.frame();
     }
 
@@ -326,7 +364,13 @@ impl App {
     /// Takes pointer focus back, and so hides the cursor again, once no click, drag or scroll
     /// needs the windows below.
     fn reclaim_pointer(&mut self) {
-        if self.passthrough && self.done.is_none() && self.model.as_ref().is_some_and(|m| !m.dragging && !m.scrolling()) {
+        if self.passthrough
+            && self.done.is_none()
+            && self
+                .model
+                .as_ref()
+                .is_some_and(|m| !m.dragging && !m.scrolling())
+        {
             self.set_passthrough(false);
         }
     }
@@ -398,7 +442,9 @@ impl App {
             if left.is_zero() {
                 break;
             }
-            event_loop.dispatch(Some(left), self).context("Wayland connection")?;
+            event_loop
+                .dispatch(Some(left), self)
+                .context("Wayland connection")?;
         }
         Ok(())
     }
@@ -432,17 +478,30 @@ impl App {
             return;
         }
         let stride = w * 4;
-        if self.buffers.first().is_some_and(|s| s.buffer.height() != h || s.buffer.stride() != stride) {
+        if self
+            .buffers
+            .first()
+            .is_some_and(|s| s.buffer.height() != h || s.buffer.stride() != stride)
+        {
             self.buffers.clear();
             self.full_damage = true;
         }
-        let free = self.buffers.iter().position(|s| s.buffer.canvas(&mut self.pool).is_some());
+        let free = self
+            .buffers
+            .iter()
+            .position(|s| s.buffer.canvas(&mut self.pool).is_some());
         let index = match free {
             Some(i) => i,
-            None => match self.pool.create_buffer(w, h, stride, wl_shm::Format::Argb8888) {
+            None => match self
+                .pool
+                .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
+            {
                 Ok((buffer, _)) => {
                     // Pool memory may hold an old frame: clear all of it the first time.
-                    self.buffers.push(Slot { buffer, content: Damage::full(w, h) });
+                    self.buffers.push(Slot {
+                        buffer,
+                        content: Damage::full(w, h),
+                    });
                     self.buffers.len() - 1
                 }
                 Err(e) => {
@@ -452,7 +511,9 @@ impl App {
             },
         };
         let slot = &mut self.buffers[index];
-        let Some(bytes) = slot.buffer.canvas(&mut self.pool) else { return };
+        let Some(bytes) = slot.buffer.canvas(&mut self.pool) else {
+            return;
+        };
         let mut canvas = Canvas::new(bytes, w as u32, h as u32, scale as f32);
         if let Some(old) = slot.content {
             canvas.clear(old);
@@ -468,7 +529,11 @@ impl App {
         let drawn = canvas.drawn();
         slot.content = drawn;
         // What changed since the buffer on screen: what it showed and what this one shows.
-        let damage = if self.full_damage { Damage::full(w, h) } else { Damage::union(self.shown, drawn) };
+        let damage = if self.full_damage {
+            Damage::full(w, h)
+        } else {
+            Damage::union(self.shown, drawn)
+        };
 
         let surface = self.layer.wl_surface();
         surface.set_buffer_scale(scale);
@@ -512,13 +577,23 @@ impl App {
             }
             Some(Done::Capture(area)) => {
                 let (ox, oy) = self.origin();
-                let geometry = format!("{},{} {}x{}", (ox + area.x) as i64, (oy + area.y) as i64, area.w as i64, area.h as i64);
+                let geometry = format!(
+                    "{},{} {}x{}",
+                    (ox + area.x) as i64,
+                    (oy + area.y) as i64,
+                    area.w as i64,
+                    area.h as i64
+                );
                 self.hide(conn)?;
                 if self.oneshot {
                     println!("{geometry}");
                     return Ok((0, None));
                 }
-                let shot = self.model.as_ref().map(|m| m.config().screenshot.clone()).unwrap_or_default();
+                let shot = self
+                    .model
+                    .as_ref()
+                    .map(|m| m.config().screenshot.clone())
+                    .unwrap_or_default();
                 Ok((0, Some((shot, geometry))))
             }
             None => Ok((0, None)),
@@ -535,24 +610,39 @@ fn capture(shot: &Screenshot, geometry: &str) -> Result<()> {
     let pattern = expand_home(&shot.file).to_string_lossy().into_owned();
     let mut file = String::new();
     // The pattern was checked when the config was read; this only guards against a panic.
-    write!(file, "{}", chrono::Local::now().format(&pattern)).map_err(|_| anyhow::anyhow!("screenshot.file is not a valid strftime pattern"))?;
+    write!(file, "{}", chrono::Local::now().format(&pattern))
+        .map_err(|_| anyhow::anyhow!("screenshot.file is not a valid strftime pattern"))?;
     if let Some(dir) = std::path::Path::new(&file).parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    let command = shot.command.replace("{geometry}", &quote(geometry)).replace("{file}", &quote(&file));
-    let status = std::process::Command::new("sh").args(["-c", &command]).status().context("running the screenshot command")?;
+    let command = shot
+        .command
+        .replace("{geometry}", &quote(geometry))
+        .replace("{file}", &quote(&file));
+    let status = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .status()
+        .context("running the screenshot command")?;
     if !status.success() {
         bail!("screenshot command failed ({status}): {command}");
     }
     if shot.notify {
-        let _ = std::process::Command::new("notify-send").args(["-t", "1000", "Screenshot taken", &file]).status();
+        let _ = std::process::Command::new("notify-send")
+            .args(["-t", "1000", "Screenshot taken", &file])
+            .status();
     }
     println!("{file}");
     Ok(())
 }
 
 impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        factor: i32,
+    ) {
         if factor != self.scale {
             self.scale = factor;
             self.dirty = true;
@@ -561,7 +651,14 @@ impl CompositorHandler for App {
         }
     }
 
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
 
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.frame_pending = false;
@@ -571,12 +668,25 @@ impl CompositorHandler for App {
         }
     }
 
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        output: &wl_output::WlOutput,
+    ) {
         self.output = Some(output.clone());
         self.flush_warp();
     }
 
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
 }
 
 impl OutputHandler for App {
@@ -588,7 +698,12 @@ impl OutputHandler for App {
 
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
         if self.output.as_ref() == Some(&output) {
             self.output = None;
         }
@@ -598,10 +713,20 @@ impl OutputHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         // The compositor took the overlay away, for instance because its output went away.
-        self.done.get_or_insert(Done::Exit { code: 0, print: false });
+        self.done.get_or_insert(Done::Exit {
+            code: 0,
+            print: false,
+        });
     }
 
-    fn configure(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &LayerSurface,
+        configure: LayerSurfaceConfigure,
+        _: u32,
+    ) {
         let (w, h) = configure.new_size;
         trace("configured");
         if w == 0 || h == 0 {
@@ -613,7 +738,14 @@ impl LayerShellHandler for App {
             Some(m) => m.resize(w as f64, h as f64),
             None => {
                 let config = self.config.take().expect("the config is used once");
-                match Model::new(config, self.start, self.oneshot, w as f64, h as f64, self.entered_at) {
+                match Model::new(
+                    config,
+                    self.start,
+                    self.oneshot,
+                    w as f64,
+                    h as f64,
+                    self.entered_at,
+                ) {
                     Ok(m) => {
                         // Grid start puts the pointer in the middle; the overlay's position in
                         // the layout arrives with surface enter, so the move waits for that.
@@ -640,7 +772,13 @@ impl SeatHandler for App {
 
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
 
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, capability: Capability) {
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             let keyboard = match self.loop_handle.clone() {
                 // Client-side key repeat: compositors seldom send repeats themselves.
@@ -666,7 +804,13 @@ impl SeatHandler for App {
         }
     }
 
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, capability: Capability) {
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
         if capability == Capability::Keyboard
             && let Some(k) = self.keyboard.take()
         {
@@ -696,16 +840,33 @@ impl KeyboardHandler for App {
         trace("keyboard focus");
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
         if let Some(m) = &mut self.model {
             m.release_all();
         }
     }
 
-    fn press_key(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         let stroke = crate::keys::Stroke::from_event(event.keysym, &self.mods);
         if debug_start().is_some() {
-            eprintln!("warpr: key {:?} mods {:?} -> {stroke:?}", event.keysym, self.mods);
+            eprintln!(
+                "warpr: key {:?} mods {:?} -> {stroke:?}",
+                event.keysym, self.mods
+            );
         }
         let Some(stroke) = stroke else { return };
         let Some(m) = &mut self.model else { return };
@@ -728,11 +889,25 @@ impl KeyboardHandler for App {
     }
 
     /// A repeat the compositor sent itself (wl_keyboard v10).
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn repeat_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         self.repeat(event);
     }
 
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, event: KeyEvent) {
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
         if let Some(m) = &mut self.model {
             m.release(event.raw_code);
         }
@@ -753,7 +928,13 @@ impl KeyboardHandler for App {
 }
 
 impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, pointer: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        pointer: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
         for event in events {
             if &event.surface != self.layer.wl_surface() {
                 continue;

@@ -14,18 +14,32 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn plain(key: &str) -> Self {
-        Self { key: key.to_owned(), ctrl: false, alt: false, shift: false }
+        Self {
+            key: key.to_owned(),
+            ctrl: false,
+            alt: false,
+            shift: false,
+        }
     }
 
     pub fn from_char(c: char) -> Self {
-        if c == ' ' { Self::plain("space") } else { Self::plain(&c.to_string()) }
+        if c == ' ' {
+            Self::plain("space")
+        } else {
+            Self::plain(&c.to_string())
+        }
     }
 
     /// The stroke for a key event, or `None` for a lone modifier or a key with no name here.
     pub fn from_event(keysym: Keysym, mods: &Modifiers) -> Option<Self> {
         let chord = mods.ctrl || mods.alt;
         if let Some(name) = named_key(keysym) {
-            return Some(Self { key: name.to_owned(), ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift });
+            return Some(Self {
+                key: name.to_owned(),
+                ctrl: mods.ctrl,
+                alt: mods.alt,
+                shift: mods.shift,
+            });
         }
         let mut c = keysym.key_char().filter(|c| !c.is_control())?;
         // Keymaps with one level per key (virtual keyboards) leave shifted letters lowercase.
@@ -33,7 +47,12 @@ impl Stroke {
             c = c.to_uppercase().next().unwrap_or(c);
         }
         if chord {
-            Some(Self { key: c.to_lowercase().collect(), ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift })
+            Some(Self {
+                key: c.to_lowercase().collect(),
+                ctrl: mods.ctrl,
+                alt: mods.alt,
+                shift: mods.shift,
+            })
         } else {
             Some(Self::from_char(c))
         }
@@ -98,8 +117,15 @@ fn canonical_key(name: &str) -> Option<String> {
         "del" | "delete" => "del",
         "lt" => "<",
         "gt" => ">",
-        "tab" | "space" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home" | "end" => lower.as_str(),
-        f if f.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n)) => f,
+        "tab" | "space" | "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "home"
+        | "end" => lower.as_str(),
+        f if f
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=12).contains(&n)) =>
+        {
+            f
+        }
         _ => return None,
     };
     Some(named.to_owned())
@@ -129,7 +155,12 @@ fn parse_bracket(token: &str) -> Option<Stroke> {
             shift = false;
         }
     }
-    Some(Stroke { key, ctrl, alt, shift })
+    Some(Stroke {
+        key,
+        ctrl,
+        alt,
+        shift,
+    })
 }
 
 /// Parses a binding such as `gg`, `<C-d>`, `<S-g>` or `g<S-c>`.
@@ -137,7 +168,13 @@ pub fn parse_sequence(text: &str) -> Result<Vec<Stroke>, String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
-        let bracket = (c == '<').then(|| rest[1..].find('>').map(|end| (end, parse_bracket(&rest[1..=end])))).flatten();
+        let bracket = (c == '<')
+            .then(|| {
+                rest[1..]
+                    .find('>')
+                    .map(|end| (end, parse_bracket(&rest[1..=end])))
+            })
+            .flatten();
         match bracket {
             Some((end, Some(stroke))) => {
                 out.push(stroke);
@@ -150,7 +187,11 @@ pub fn parse_sequence(text: &str) -> Result<Vec<Stroke>, String> {
             }
         }
     }
-    if out.is_empty() { Err("empty key binding".to_owned()) } else { Ok(out) }
+    if out.is_empty() {
+        Err("empty key binding".to_owned())
+    } else {
+        Ok(out)
+    }
 }
 
 /// What feeding a stroke to a [`Keymap`] gave.
@@ -173,7 +214,10 @@ pub struct Keymap<A> {
 
 impl<A: Copy + PartialEq> Keymap<A> {
     pub fn new() -> Self {
-        Self { bindings: Vec::new(), pending: Vec::new() }
+        Self {
+            bindings: Vec::new(),
+            pending: Vec::new(),
+        }
     }
 
     /// Binds every sequence in `keys` to `action`; later bindings win over earlier ones.
@@ -186,7 +230,11 @@ impl<A: Copy + PartialEq> Keymap<A> {
 
     /// The action bound to this one stroke alone, ignoring the keys typed so far.
     pub fn single(&self, stroke: &Stroke) -> Option<A> {
-        self.bindings.iter().rev().find(|(s, _)| s.len() == 1 && s[0] == *stroke).map(|(_, a)| *a)
+        self.bindings
+            .iter()
+            .rev()
+            .find(|(s, _)| s.len() == 1 && s[0] == *stroke)
+            .map(|(_, a)| *a)
     }
 
     pub fn clear(&mut self) {
@@ -214,8 +262,17 @@ impl<A: Copy + PartialEq> Keymap<A> {
     }
 
     fn lookup(&mut self) -> Feed<A> {
-        let longer = self.bindings.iter().any(|(s, _)| s.len() > self.pending.len() && s.starts_with(&self.pending));
-        if let Some(action) = self.bindings.iter().rev().find(|(s, _)| *s == self.pending).map(|(_, a)| *a) {
+        let longer = self
+            .bindings
+            .iter()
+            .any(|(s, _)| s.len() > self.pending.len() && s.starts_with(&self.pending));
+        if let Some(action) = self
+            .bindings
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == self.pending)
+            .map(|(_, a)| *a)
+        {
             // An exact binding fires even if a longer one shares its start.
             self.pending.clear();
             return Feed::Fire(action);
@@ -235,7 +292,15 @@ mod tests {
     #[test]
     fn parses_notation() {
         assert_eq!(seq("K"), vec![Stroke::plain("K")]);
-        assert_eq!(seq("<A-x>"), vec![Stroke { key: "x".into(), ctrl: false, alt: true, shift: false }]);
+        assert_eq!(
+            seq("<A-x>"),
+            vec![Stroke {
+                key: "x".into(),
+                ctrl: false,
+                alt: true,
+                shift: false
+            }]
+        );
         assert_eq!(seq("<M-X>"), seq("<A-x>"));
         assert!(seq("<C-c>")[0].ctrl);
         assert_eq!(seq("<space>"), vec![Stroke::plain("space")]);
@@ -252,16 +317,46 @@ mod tests {
     #[test]
     fn event_matches_notation() {
         let none = Modifiers::default();
-        let shift = Modifiers { shift: true, ..Default::default() };
-        let alt = Modifiers { alt: true, ..Default::default() };
-        let ctrl = Modifiers { ctrl: true, ..Default::default() };
-        assert_eq!(Stroke::from_event(Keysym::K, &shift), Some(seq("K")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::x, &alt), Some(seq("<A-x>")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::c, &ctrl), Some(seq("<C-c>")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::space, &none), Some(seq("<space>")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::dollar, &shift), Some(seq("$")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::Escape, &none), Some(seq("<esc>")[0].clone()));
-        assert_eq!(Stroke::from_event(Keysym::k, &shift), Some(seq("K")[0].clone()));
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            Stroke::from_event(Keysym::K, &shift),
+            Some(seq("K")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::x, &alt),
+            Some(seq("<A-x>")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::c, &ctrl),
+            Some(seq("<C-c>")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::space, &none),
+            Some(seq("<space>")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::dollar, &shift),
+            Some(seq("$")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::Escape, &none),
+            Some(seq("<esc>")[0].clone())
+        );
+        assert_eq!(
+            Stroke::from_event(Keysym::k, &shift),
+            Some(seq("K")[0].clone())
+        );
         assert_eq!(Stroke::from_event(Keysym::Shift_L, &shift), None);
     }
 

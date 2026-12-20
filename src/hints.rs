@@ -16,7 +16,11 @@ pub fn layout(alphabet: &[char], width: f64, height: f64) -> Vec<Hint> {
     let mut out = Vec::with_capacity(n * n);
     for (row, &r) in alphabet.iter().enumerate() {
         for (col, &c) in alphabet.iter().enumerate() {
-            out.push(Hint { label: vec![r, c], x: (col as f64 + 0.5) * cell_w, y: (row as f64 + 0.5) * cell_h });
+            out.push(Hint {
+                label: vec![r, c],
+                x: (col as f64 + 0.5) * cell_w,
+                y: (row as f64 + 0.5) * cell_h,
+            });
         }
     }
     out
