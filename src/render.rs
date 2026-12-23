@@ -256,6 +256,29 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Puts `area` back to how `background`, a whole buffer of the same size, has it.
+    pub fn restore(&mut self, area: Damage, background: &[u8]) {
+        let Some(area) = self.clip(area.x0, area.y0, area.x1, area.y1) else {
+            return;
+        };
+        let stride = self.pixmap.width() as usize * 4;
+        let (x0, x1) = (area.x0 as usize * 4, area.x1 as usize * 4);
+        let data = self.pixmap.data_mut();
+        for row in area.y0 as usize..area.y1 as usize {
+            let line = row * stride + x0..row * stride + x1;
+            data[line.clone()].copy_from_slice(&background[line]);
+        }
+    }
+
+    /// Device pixels per logical pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        (self.pixmap.width() as i32, self.pixmap.height() as i32)
+    }
+
     /// The box everything drawn so far lies in.
     pub fn drawn(&self) -> Option<Damage> {
         self.drawn
@@ -308,6 +331,12 @@ impl<'a> Canvas<'a> {
             return false;
         }
         let [x0, y0, x1, y1] = edges.map(|e| e.round() as i32);
+        self.fill_device(x0, y0, x1, y1, color)
+    }
+
+    /// Fills the device pixels `x0..x1` by `y0..y1`, clipped, without smoothing. Returns false,
+    /// drawing nothing, if the buffer is not aligned for it.
+    pub fn fill_device(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) -> bool {
         let Some(area) = self.clip(x0, y0, x1, y1) else {
             return true;
         };
@@ -502,6 +531,17 @@ mod tests {
         );
         canvas.clear(drawn);
         assert!(bytes.iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn restore_puts_the_background_back() {
+        let background: Vec<u8> = (0..4 * 4 * 4).collect();
+        let mut bytes = background.clone();
+        let mut canvas = Canvas::new(&mut bytes, 4, 4, 1.0);
+        canvas.fill_rect(1.0, 1.0, 2.0, 2.0, Color::rgb(0xffffff));
+        let drawn = canvas.drawn().unwrap();
+        canvas.restore(drawn, &background);
+        assert_eq!(bytes, background);
     }
 
     #[test]

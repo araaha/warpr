@@ -8,8 +8,8 @@ url='https://github.com/araaha/warpr'
 license=(GPL-3.0-or-later)
 depends=(gcc-libs glibc libxkbcommon)
 makedepends=(cargo)
-optdepends=('grim: take the picture in screenshot mode'
-            'libnotify: announce a screenshot')
+optdepends=('wl-clipboard: copy a picked colour'
+            'libnotify: announce a screenshot or a picked colour')
 conflicts=(warpr-bin)
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP')

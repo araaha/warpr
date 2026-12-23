@@ -2,9 +2,10 @@
 
 Keyboard pointer control for wlroots Wayland compositors (labwc, sway, river, Hyprland and
 others), in the manner of [warpd](https://github.com/rvaiya/warpd). It also traces a rectangle
-from the pointer and takes a screenshot of it.
+from the pointer and takes a screenshot of it, and picks colours off a frozen screen.
 
-warpr needs a compositor with `wlr-layer-shell` and `wlr-virtual-pointer`.
+warpr needs a compositor with `wlr-layer-shell` and `wlr-virtual-pointer`. Screenshots and
+`--pick` also need `wlr-screencopy`, and `--pick` needs `wp_viewporter`.
 
 ## Install
 
@@ -24,7 +25,8 @@ From source (Rust 1.89 or newer, and the `libxkbcommon` development files):
 cargo install --locked --git https://github.com/araaha/warpr
 ```
 
-Screenshot mode runs `grim` by default and announces the picture with `notify-send`.
+Screenshot mode takes the picture itself and announces it with `notify-send`. `--pick` copies
+with `wl-copy`, from `wl-clipboard`.
 
 ## Usage
 
@@ -41,7 +43,8 @@ Bind the modes to keys in your compositor, for example in labwc's `rc.xml`:
 | `--hint` | Jump to a hint, then continue in normal mode. |
 | `--grid` | Narrow a grid down to the target, then continue in normal mode. |
 | `--screenshot` | Trace a rectangle from the pointer and screenshot it. |
-| `--oneshot` | Print the point (`x y`), or the geometry (`x,y wxh`) with `--screenshot`, instead of clicking or taking the picture. |
+| `--pick` | Freeze the screen and copy the colour of a pixel. |
+| `--oneshot` | Print the point (`x y`), the geometry (`x,y wxh`) with `--screenshot`, or the colour with `--pick`, instead of clicking, taking the picture or copying. |
 | `-c, --config FILE` | Config file (default `$XDG_CONFIG_HOME/warpr/config.toml`). |
 | `--dump-config` | Print the full default config. |
 | `--check-config` | Check the config file. |
@@ -56,7 +59,12 @@ keep one half of it; holding any of these keys repeats it.
 
 In screenshot mode the movement keys move one corner of the rectangle, `o` jumps to the other
 corner (hold it to keep swapping), `Ctrl-d` and `Ctrl-u` move the corner half a screen down or
-up, and `y` or `Y` takes the picture.
+up, and `y` or `Y` takes the picture. Set `screenshot.command` to have another program take it.
+
+In pick mode the screen is frozen and a lens beside the pointer shows the pixels around it and
+the colour of the one in the middle. Tapping a movement key moves exactly one device pixel;
+holding it glides, after `pick.hold_delay`. Jumps, hints and grid work as in normal mode, `y` or
+`Y` copies the colour and `Esc` leaves without picking.
 
 `--oneshot --screenshot` suits scripts:
 

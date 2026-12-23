@@ -82,6 +82,7 @@ pub struct Config {
     pub hints: Hints,
     pub grid: Grid,
     pub screenshot: Screenshot,
+    pub pick: Pick,
     pub keys: Keys,
 }
 
@@ -220,7 +221,8 @@ pub struct Screenshot {
     pub accent: Color,
     /// Where the picture goes: a strftime pattern, `~` allowed.
     pub file: String,
-    /// Run through `sh -c`; `{geometry}` and `{file}` are replaced, already quoted.
+    /// Empty: warpr takes the picture itself. Otherwise run through `sh -c`; `{geometry}` and
+    /// `{file}` are replaced, already quoted.
     pub command: String,
     /// Send a notification with notify-send when done.
     pub notify: bool,
@@ -232,8 +234,50 @@ impl Default for Screenshot {
             selection: Color::rgba(0x83a59840),
             accent: Color::rgb(0x83a598),
             file: "~/Screenshots/%Y-%m-%d-%H%M%S-screenshot.png".into(),
-            command: "grim -g {geometry} {file}".into(),
+            command: String::new(),
             notify: true,
+        }
+    }
+}
+
+/// How `--pick` writes a colour.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorFormat {
+    /// `#rrggbb`
+    Hex,
+    /// `rgb(r, g, b)`
+    Rgb,
+    /// `hsl(h, s%, l%)`
+    Hsl,
+}
+
+/// The colour picker.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Pick {
+    pub format: ColorFormat,
+    /// Send a notification with notify-send when the colour is copied.
+    pub notify: bool,
+    /// How long a movement key is held before the pointer starts to glide, in milliseconds.
+    pub hold_delay: u32,
+    /// Source pixels across the lens; odd, so one is in the middle.
+    pub lens_pixels: u32,
+    /// Logical pixels each source pixel takes in the lens.
+    pub lens_zoom: f32,
+    /// Outline of the lens and its centre.
+    pub accent: Color,
+}
+
+impl Default for Pick {
+    fn default() -> Self {
+        Self {
+            format: ColorFormat::Hex,
+            notify: true,
+            hold_delay: 100,
+            lens_pixels: 15,
+            lens_zoom: 8.0,
+            accent: Color::rgb(0x83a598),
         }
     }
 }
@@ -294,6 +338,8 @@ pub struct Keys {
     /// Screenshot mode: move the corner half the output's height; holding the key repeats it.
     pub half_page_down: Vec<String>,
     pub half_page_up: Vec<String>,
+    /// Pick mode: copy the colour under the pointer.
+    pub pick_copy: Vec<String>,
 }
 
 fn keys(list: &[&str]) -> Vec<String> {
@@ -343,6 +389,7 @@ impl Default for Keys {
             screenshot_swap: keys(&["o"]),
             half_page_down: keys(&["<C-d>"]),
             half_page_up: keys(&["<C-u>"]),
+            pick_copy: keys(&["y", "Y"]),
         }
     }
 }
@@ -456,6 +503,21 @@ impl Config {
         if bad_strftime {
             bail!("screenshot.file is not a valid strftime pattern (write a literal % as %%)");
         }
+        if self.pick.hold_delay > 10_000 {
+            bail!("pick.hold_delay must be at most 10000 milliseconds");
+        }
+        if !(3..=63).contains(&self.pick.lens_pixels) || self.pick.lens_pixels.is_multiple_of(2) {
+            bail!(
+                "pick.lens_pixels must be an odd number from 3 to 63, is {}",
+                self.pick.lens_pixels
+            );
+        }
+        if !(1.0..=64.0).contains(&self.pick.lens_zoom) {
+            bail!(
+                "pick.lens_zoom must be from 1 to 64, is {}",
+                self.pick.lens_zoom
+            );
+        }
         Ok(())
     }
 }
@@ -486,6 +548,26 @@ mod tests {
     fn rejects_bad_strftime() {
         assert!(Config::from_str("[screenshot]\nfile = \"~/shot-100%.png\"").is_err());
         assert!(Config::from_str("[screenshot]\nfile = \"~/shot-100%%-%F.png\"").is_ok());
+    }
+
+    #[test]
+    fn pick_options() {
+        assert!(Config::from_str("[pick]\nformat = \"hsl\"\nlens_pixels = 9").is_ok());
+        for bad in [
+            "format = \"cmyk\"",
+            "lens_pixels = 14",
+            "lens_pixels = 1",
+            "lens_pixels = 65",
+            "lens_zoom = 0.5",
+            "lens_zoom = nan",
+            "hold_delay = 20000",
+            "hold_delay = -1",
+        ] {
+            assert!(
+                Config::from_str(&format!("[pick]\n{bad}")).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

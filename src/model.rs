@@ -62,6 +62,7 @@ pub enum Action {
     GridCut(Dir),
     Capture,
     Swap,
+    Pick,
 }
 
 impl Action {
@@ -98,6 +99,7 @@ pub enum Start {
     Hint,
     Grid,
     Screenshot,
+    Pick,
 }
 
 /// The mode that hint and grid mode return to.
@@ -105,6 +107,7 @@ pub enum Start {
 pub enum Base {
     Normal,
     Screenshot,
+    Pick,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +146,11 @@ pub enum Effect {
     },
     /// Take a screenshot of this area and leave.
     Capture(Area),
+    /// Take the colour of this pixel of the frozen picture and leave.
+    Pick {
+        x: u32,
+        y: u32,
+    },
     Redraw,
 }
 
@@ -209,6 +217,7 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
             )?;
             bind(&mut b, "half_page_up", &k.half_page_up, Action::HalfPageUp)?;
         }
+        Base::Pick => bind(&mut b, "pick_copy", &k.pick_copy, Action::Pick)?,
     }
     bind(&mut b, "exit", &k.exit, Action::Exit)?;
 
@@ -265,20 +274,22 @@ fn build_maps(cfg: &Config, base: Base) -> Result<Maps> {
         &k.grid_cut_right,
         Action::GridCut(Dir::Right),
     )?;
-    if base == Base::Normal {
-        for (i, seq) in buttons.iter().enumerate() {
-            g.bind(std::slice::from_ref(seq), Action::Button(i as u8 + 1));
+    match base {
+        Base::Normal => {
+            for (i, seq) in buttons.iter().enumerate() {
+                g.bind(std::slice::from_ref(seq), Action::Button(i as u8 + 1));
+            }
+            for (i, seq) in oneshot.iter().enumerate() {
+                g.bind(std::slice::from_ref(seq), Action::Oneshot(i as u8 + 1));
+            }
         }
-        for (i, seq) in oneshot.iter().enumerate() {
-            g.bind(std::slice::from_ref(seq), Action::Oneshot(i as u8 + 1));
-        }
-    } else {
-        bind(
+        Base::Screenshot => bind(
             &mut g,
             "screenshot_capture",
             &k.screenshot_capture,
             Action::Capture,
-        )?;
+        )?,
+        Base::Pick => bind(&mut g, "pick_copy", &k.pick_copy, Action::Pick)?,
     }
     bind(&mut g, "activation", &k.activation, Action::Activation)?;
     bind(&mut g, "exit", &k.exit, Action::Exit)?;
@@ -319,6 +330,10 @@ pub struct Model {
     pub hints: Vec<Hint>,
     pub typed: Vec<char>,
     pub grid: Area,
+    /// Pick mode: the frozen picture's size in device pixels, once there is one.
+    pixels: Option<(u32, u32)>,
+    /// Pick mode: seconds left before the held movement keys start to glide.
+    delay: f64,
 }
 
 impl Model {
@@ -330,10 +345,10 @@ impl Model {
         height: f64,
         pointer: Option<(f64, f64)>,
     ) -> Result<Self> {
-        let base = if start == Start::Screenshot {
-            Base::Screenshot
-        } else {
-            Base::Normal
+        let base = match start {
+            Start::Screenshot => Base::Screenshot,
+            Start::Pick => Base::Pick,
+            _ => Base::Normal,
         };
         let maps = build_maps(&cfg, base)?;
         let alphabet = cfg.hints.alphabet.chars().collect();
@@ -369,6 +384,8 @@ impl Model {
                 w: width,
                 h: height,
             },
+            pixels: None,
+            delay: 0.0,
         };
         let mut ignored = Vec::new();
         match start {
@@ -420,10 +437,64 @@ impl Model {
         self.pointer_known = true;
     }
 
+    /// Pick mode: the picture now exists, `width` by `height` device pixels.
+    pub fn set_pixels(&mut self, width: u32, height: u32) {
+        self.pixels = Some((width.max(1), height.max(1)));
+        self.maps.base.clear();
+        self.clamp();
+    }
+
+    /// Whether keys do more than exit: pick mode waits for its picture.
+    pub fn ready(&self) -> bool {
+        self.base != Base::Pick || self.pixels.is_some()
+    }
+
+    /// Device pixels per logical pixel, each way.
+    fn density(&self) -> Option<(f64, f64)> {
+        self.pixels.map(|(w, h)| {
+            (
+                w as f64 / self.width.max(1.0),
+                h as f64 / self.height.max(1.0),
+            )
+        })
+    }
+
+    /// Pick mode: the pixel of the picture under the pointer.
+    pub fn pixel(&self) -> Option<(u32, u32)> {
+        let ((w, h), (sx, sy)) = (self.pixels?, self.density()?);
+        Some((
+            ((self.x * sx).floor().max(0.0) as u32).min(w - 1),
+            ((self.y * sy).floor().max(0.0) as u32).min(h - 1),
+        ))
+    }
+
+    /// Pick mode: moves exactly one device pixel, to its centre.
+    fn step(&mut self, dir: Dir, out: &mut Vec<Effect>) {
+        let (Some((px, py)), Some((sx, sy))) = (self.pixel(), self.density()) else {
+            return;
+        };
+        let centre = |p: u32, by: f64, scale: f64| (p as f64 + by + 0.5) / scale;
+        match dir {
+            Dir::Left => self.warp(centre(px, -1.0, sx), self.y, out),
+            Dir::Right => self.warp(centre(px, 1.0, sx), self.y, out),
+            Dir::Up => self.warp(self.x, centre(py, -1.0, sy), out),
+            Dir::Down => self.warp(self.x, centre(py, 1.0, sy), out),
+        }
+    }
+
     /// Keeps the pointer on the output. In screenshot mode it marks a corner between pixels, so it
     /// may sit on the far edge and a selection can include the last column and row.
     fn clamp(&mut self) {
-        let inset = if self.base == Base::Screenshot {
+        // With a picture, the pointer stays between the centres of its outermost pixels.
+        if let Some((sx, sy)) = self.density() {
+            let (hx, hy) = (0.5 / sx, 0.5 / sy);
+            self.x = self.x.clamp(hx, (self.width - hx).max(hx));
+            self.y = self.y.clamp(hy, (self.height - hy).max(hy));
+            return;
+        }
+        // Pick mode has no picture yet: an inset in logical pixels would cost it the last
+        // device pixel.
+        let inset = if matches!(self.base, Base::Screenshot | Base::Pick) {
             0.0
         } else {
             1.0
@@ -470,11 +541,27 @@ impl Model {
     pub fn press(&mut self, code: u32, stroke: Stroke) -> Vec<Effect> {
         let mut out = Vec::new();
         self.repeating = None;
+        if !self.ready() {
+            if let Feed::Fire(Action::Exit) = self.maps.base.feed(stroke) {
+                self.exit(0, false, &mut out);
+            }
+            return out;
+        }
         match self.mode {
             Mode::Base => {
                 if let Some(action) = self.maps.base.single(&stroke).filter(|a| a.held()) {
                     self.maps.base.clear();
+                    let moving = self.held.values().any(|a| matches!(a, Action::Move(_)));
                     self.start_held(code, action);
+                    if self.base == Base::Pick
+                        && let Action::Move(dir) = action
+                    {
+                        self.step(dir, &mut out);
+                        // Once gliding, another direction joins in without a pause.
+                        if !moving || self.delay > 0.0 {
+                            self.delay = self.cfg.pick.hold_delay as f64 / 1000.0;
+                        }
+                    }
                     return out;
                 }
                 if let Feed::Fire(action) = self.maps.base.feed(stroke) {
@@ -561,7 +648,13 @@ impl Model {
             return out;
         }
         let (dx, dy) = self.direction();
+        // None of the time before the hold delay runs out counts as movement.
+        let waited = self.delay.min(dt);
         if (dx, dy) != (0.0, 0.0) {
+            self.delay -= waited;
+        }
+        if (dx, dy) != (0.0, 0.0) && dt > waited {
+            let dt = dt - waited;
             let n = &self.cfg.normal;
             if self.holding(Action::Decelerator) {
                 self.speed = n.decelerator_speed;
@@ -664,6 +757,11 @@ impl Model {
             Action::Capture => {
                 if let Some(area) = self.selection().filter(|a| a.w >= 1.0 && a.h >= 1.0) {
                     out.push(Effect::Capture(area));
+                }
+            }
+            Action::Pick => {
+                if let Some((x, y)) = self.pixel() {
+                    out.push(Effect::Pick { x, y });
                 }
             }
             Action::Swap => {
@@ -828,9 +926,9 @@ impl Model {
                 self.click(n, out);
                 self.exit(n as i32, false, out);
             }
-            Action::Capture => {
+            Action::Capture | Action::Pick => {
                 self.return_to_base(out);
-                self.base_action(Action::Capture, out);
+                self.base_action(action, out);
             }
             _ => {}
         }
@@ -1140,6 +1238,134 @@ mod tests {
         assert_eq!(m.x, 0.0);
         m.press(3, key("C"));
         assert_eq!((m.x, m.y), (m.width / 2.0, m.height / 2.0));
+    }
+
+    /// Pick mode on a 1000×800 output with a picture at `scale`, the pointer in the middle.
+    fn picking(scale: f64) -> Model {
+        let mut m = Model::new(
+            cfg(),
+            Start::Pick,
+            false,
+            1000.0,
+            800.0,
+            Some((500.0, 400.0)),
+        )
+        .unwrap();
+        m.set_pixels((1000.0 * scale) as u32, (800.0 * scale) as u32);
+        m
+    }
+
+    /// The compositor reports the pointer before the picture exists; its last logical pixel holds
+    /// real device pixels, which must stay reachable.
+    #[test]
+    fn pick_keeps_a_pointer_reported_in_the_last_logical_pixel() {
+        let mut m = model(Start::Pick, false); // 1200×1200 logical
+        m.set_pointer(1199.75, 1199.75);
+        m.set_pixels(2400, 2400);
+        assert_eq!(m.pixel(), Some((2399, 2399)));
+    }
+
+    #[test]
+    fn pick_waits_for_the_picture() {
+        let mut m = model(Start::Pick, false);
+        assert!(!m.ready() && m.anchor.is_none());
+        for (code, k) in [(1, "l"), (2, "y"), (3, "g"), (4, "x"), (5, "K")] {
+            assert!(m.press(code, key(k)).is_empty(), "{k}");
+        }
+        assert_eq!((m.mode, m.x, m.y), (Mode::Base, 600.0, 600.0));
+        assert!(!m.animating());
+        assert_eq!(
+            m.press(6, key("<C-c>")),
+            vec![Effect::Exit {
+                code: 0,
+                print: false
+            }]
+        );
+    }
+
+    #[test]
+    fn pick_taps_move_one_device_pixel() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut m = picking(scale);
+            let (px, py) = m.pixel().unwrap();
+            m.press(1, key("l"));
+            assert_eq!(m.pixel(), Some((px + 1, py)), "{scale}");
+            m.release(1);
+            m.press(2, key("j"));
+            m.release(2);
+            assert_eq!(m.pixel(), Some((px + 1, py + 1)), "{scale}");
+            for code in 3..6 {
+                m.press(code, key("h"));
+                m.release(code);
+            }
+            assert_eq!(m.pixel(), Some((px - 2, py + 1)), "{scale}");
+            let centre = m.x * scale - (px - 2) as f64;
+            assert!((centre - 0.5).abs() < 1e-9, "{scale}: {centre}");
+        }
+    }
+
+    #[test]
+    fn pick_glides_only_after_the_delay() {
+        let mut m = picking(2.0);
+        m.cfg.pick.hold_delay = 200;
+        let (px, py) = m.pixel().unwrap();
+        m.press(1, key("l"));
+        assert!(m.animating(), "the delay needs ticks");
+        for _ in 0..19 {
+            m.tick(0.01);
+        }
+        assert_eq!(m.pixel(), Some((px + 1, py)));
+        // A second direction before the glide steps once and waits afresh.
+        m.press(2, key("j"));
+        m.tick(0.05);
+        assert_eq!(m.pixel(), Some((px + 1, py + 1)));
+        for _ in 0..30 {
+            m.tick(0.01);
+        }
+        let gliding = m.pixel().unwrap();
+        assert!(gliding.0 > px + 1 && gliding.1 > py + 1);
+        // Adding a key while gliding does not stop it.
+        m.press(3, key("k"));
+        m.release(2);
+        let x = m.x;
+        m.tick(0.01);
+        assert!(m.x > x);
+    }
+
+    #[test]
+    fn pick_stays_inside_the_picture_and_picks() {
+        let mut m = picking(1.5);
+        m.press(1, key("H"));
+        m.press(2, key("K"));
+        assert_eq!(m.pixel(), Some((0, 0)));
+        m.press(3, key("h"));
+        m.release(3);
+        assert_eq!(m.pixel(), Some((0, 0)));
+        m.press(4, key("L"));
+        m.press(5, key("J"));
+        assert_eq!(m.pixel(), Some((1499, 1199)));
+        assert_eq!(
+            m.press(6, key("y")),
+            vec![Effect::Pick { x: 1499, y: 1199 }]
+        );
+        assert!(m.press(7, key("<space>")).is_empty(), "no clicks");
+        assert!(m.press(8, key("v")).is_empty(), "no drag");
+        assert!(m.press(9, key("o")).is_empty(), "no hover");
+    }
+
+    #[test]
+    fn pick_from_the_grid_and_hints() {
+        let mut m = picking(2.0);
+        m.press(1, key("g"));
+        assert_eq!(m.mode, Mode::Grid);
+        m.press(2, key("k"));
+        let fx = m.press(3, key("Y"));
+        assert!(fx.contains(&Effect::Pick { x: 500, y: 400 }), "{fx:?}");
+        assert_eq!(m.mode, Mode::Base);
+        m.press(4, key("x"));
+        m.press(5, key("w"));
+        m.press(6, key("w"));
+        assert_eq!((m.mode, m.base), (Mode::Base, Base::Pick));
     }
 
     #[test]

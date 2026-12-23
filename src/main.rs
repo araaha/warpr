@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod capture;
 mod config;
 mod hints;
 mod keys;
 mod model;
+mod pick;
 mod render;
 mod scene;
 
@@ -20,7 +22,7 @@ use crate::model::Start;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Keyboard pointer control for Wayland, after warpd")]
-#[command(group(ArgGroup::new("mode").args(["normal", "hint", "grid", "screenshot"])))]
+#[command(group(ArgGroup::new("mode").args(["normal", "hint", "grid", "screenshot", "pick"])))]
 struct Cli {
     /// Move the pointer with the movement keys (the default).
     #[arg(long)]
@@ -34,8 +36,12 @@ struct Cli {
     /// Trace a rectangle from the pointer and screenshot it (y or Y by default).
     #[arg(long)]
     screenshot: bool,
+    /// Freeze the screen and copy the colour of a pixel (y or Y by default).
+    #[arg(long)]
+    pick: bool,
     /// Exit when the mode is done and print the point ("x y") instead of clicking. With
-    /// --screenshot, print the geometry ("x,y wxh") instead of taking the picture.
+    /// --screenshot, print the geometry ("x,y wxh") instead of taking the picture. With --pick,
+    /// print the colour instead of copying it.
     #[arg(long)]
     oneshot: bool,
     /// Config file (default: $XDG_CONFIG_HOME/warpr/config.toml).
@@ -73,8 +79,8 @@ fn main() {
         }
     };
     if cli.check_config {
-        // Building a model parses its key bindings; screenshot mode binds a few of its own.
-        for start in [Start::Normal, Start::Screenshot] {
+        // Building a model parses its key bindings; screenshot and pick modes bind a few of their own.
+        for start in [Start::Normal, Start::Screenshot, Start::Pick] {
             if let Err(e) = model::Model::new(config.clone(), start, false, 100.0, 100.0, None) {
                 eprintln!("warpr: {e:#}");
                 std::process::exit(255);
@@ -89,6 +95,8 @@ fn main() {
         Start::Grid
     } else if cli.screenshot {
         Start::Screenshot
+    } else if cli.pick {
+        Start::Pick
     } else {
         Start::Normal
     };

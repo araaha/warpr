@@ -1,6 +1,9 @@
 //! The Wayland side: a full-screen layer-shell overlay that takes the keyboard, and a wlr
 //! virtual pointer that moves, clicks and scrolls.
 //!
+//! For `--pick` the overlay first maps transparent, then takes a picture of its output and shows
+//! that, one buffer pixel to one output pixel.
+//!
 //! The overlay goes on whichever output the compositor gives it (the focused one). Its size,
 //! scale and position in the layout are read from the compositor at runtime, so nothing depends
 //! on output names, and it redraws when the scale changes.
@@ -11,6 +14,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use calloop::{EventLoop, LoopHandle};
 use calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::{
+    wp_viewport::WpViewport, wp_viewporter::WpViewporter,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
@@ -37,7 +43,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Dispatch, QueueHandle,
-    globals::registry_queue_init,
+    globals::{GlobalList, registry_queue_init},
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
 };
 use wayland_protocols_wlr::virtual_pointer::v1::client::{
@@ -45,6 +51,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
     zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
 };
 
+use crate::capture::{self, Image};
 use crate::config::{Config, Screenshot, expand_home};
 use crate::model::{Area, Effect, Mode, Model, Start};
 use crate::render::{Canvas, Damage, LazyFont};
@@ -66,11 +73,41 @@ struct Slot {
 }
 
 enum Done {
-    Exit { code: i32, print: bool },
+    Exit {
+        code: i32,
+        print: bool,
+    },
     Capture(Area),
+    /// The colour of this pixel of the frozen picture.
+    Pick(u32, u32),
+}
+
+/// What is left to do once warpr has let go of the compositor.
+enum Job {
+    /// Run the configured screenshot command for this geometry.
+    Command(Screenshot, String),
+    /// Write the picture warpr took.
+    Save(Screenshot, Image),
+    /// Hand over a picked colour.
+    Colour {
+        value: String,
+        notify: bool,
+        print: bool,
+    },
+}
+
+/// What an output looked like when its picture was taken.
+type Shape = (wl_output::Transform, Option<(i32, i32)>, i32);
+
+/// Pick mode's picture, which the overlay shows.
+struct Frozen {
+    image: Image,
+    output: wl_output::WlOutput,
+    shape: Option<Shape>,
 }
 
 struct App {
+    globals: GlobalList,
     registry: RegistryState,
     seats: SeatState,
     outputs: OutputState,
@@ -84,6 +121,9 @@ struct App {
     /// The next frame must be damaged whole (the first frame, or after a resize).
     full_damage: bool,
     pointer_device: ZwlrVirtualPointerV1,
+    /// Pick mode only: shows a buffer of the picture's size at the surface's size.
+    viewport: Option<WpViewport>,
+    frozen: Option<Frozen>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// For the keyboard's key repeat timer.
     loop_handle: Option<LoopHandle<'static, App>>,
@@ -158,20 +198,42 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
     let seat = seats.seats().next();
     let pointer_device = manager.create_virtual_pointer(seat.as_ref(), &qh, ());
 
+    let native = match start {
+        Start::Pick => true,
+        Start::Screenshot => !oneshot && config.screenshot.command.is_empty(),
+        _ => false,
+    };
+    if native {
+        capture::require(&globals)?;
+    }
+    let viewporter: Option<WpViewporter> = (start == Start::Pick)
+        .then(|| globals.bind(&qh, 1..=1, ()))
+        .transpose()
+        .context("the compositor has no wp_viewporter, which --pick needs")?;
+
     let surface = compositor.create_surface(&qh);
+    let viewport = viewporter.map(|v| v.get_viewport(&surface, &qh, ()));
     let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("warpr"), None);
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    if start == Start::Pick {
+        // Taking the pointer now would end hover effects before they are in the picture.
+        let empty = Region::new(&compositor).context("creating an input region")?;
+        layer.set_input_region(Some(empty.wl_region()));
+    }
     layer.commit();
     trace("globals bound, surface committed");
 
     let pool = SlotPool::new(1 << 20, &shm).context("creating the shared memory pool")?;
     let now = Instant::now();
+    let registry = RegistryState::new(&globals);
+    let outputs = OutputState::new(&globals, &qh);
     let mut app = App {
-        registry: RegistryState::new(&globals),
+        globals,
+        registry,
         seats,
-        outputs: OutputState::new(&globals, &qh),
+        outputs,
         compositor,
         shm,
         layer,
@@ -180,6 +242,8 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
         shown: None,
         full_damage: true,
         pointer_device,
+        viewport,
+        frozen: None,
         keyboard: None,
         loop_handle: None,
         pointer: None,
@@ -229,6 +293,11 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
             .dispatch(timeout, &mut app)
             .context("Wayland connection")?;
         app.tick(&qh);
+        if app.wants_picture()
+            && let Err(e) = app.freeze(&conn, &qh)
+        {
+            app.error = Some(e);
+        }
     }
     if app.error.is_none() && matches!(app.done, Some(Done::Capture(_))) {
         app.blank_out(&mut event_loop, &qh)?;
@@ -241,8 +310,15 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
     drop(event_loop);
     drop(conn);
     drop(lock);
-    if let Some((shot, geometry)) = job {
-        capture(&shot, &geometry)?;
+    match job {
+        Some(Job::Command(shot, geometry)) => run_screenshot(&shot, &geometry)?,
+        Some(Job::Save(shot, image)) => save_screenshot(&shot, image)?,
+        Some(Job::Colour {
+            value,
+            notify,
+            print,
+        }) => hand_over(&value, notify, print)?,
+        None => {}
     }
     Ok(code)
 }
@@ -417,6 +493,9 @@ impl App {
                 Effect::Capture(area) => {
                     self.done.get_or_insert(Done::Capture(area));
                 }
+                Effect::Pick { x, y } => {
+                    self.done.get_or_insert(Done::Pick(x, y));
+                }
                 Effect::Redraw => self.dirty = true,
             }
         }
@@ -471,13 +550,105 @@ impl App {
         }
     }
 
+    /// The overlay's output, or the only one there is.
+    fn target_output(&self) -> Option<wl_output::WlOutput> {
+        self.output.clone().or_else(|| {
+            let mut outputs = self.outputs.outputs();
+            match (outputs.next(), outputs.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
+            }
+        })
+    }
+
+    fn shape(&self, output: &wl_output::WlOutput) -> Option<Shape> {
+        self.outputs
+            .info(output)
+            .map(|i| (i.transform, i.logical_size, i.scale_factor))
+    }
+
+    fn take_picture(&self, conn: &Connection, output: &wl_output::WlOutput) -> Result<Image> {
+        let transform = self
+            .shape(output)
+            .map_or(wl_output::Transform::Normal, |s| s.0);
+        capture::output(conn, &self.globals, &self.shm, output, transform)
+    }
+
+    /// Pick mode, with its transparent frame up and its output known, still lacks the picture.
+    fn wants_picture(&self) -> bool {
+        self.start == Start::Pick
+            && self.frozen.is_none()
+            && self.done.is_none()
+            && self.error.is_none()
+            && self.mapped_at.is_some()
+            && self.target_output().is_some()
+    }
+
+    /// Takes pick mode's picture and puts it on the overlay.
+    fn freeze(&mut self, conn: &Connection, qh: &QueueHandle<Self>) -> Result<()> {
+        let output = self.target_output().context("no output to pick from")?;
+        let image = self.take_picture(conn, &output)?;
+        trace("picture taken");
+        if let Some(m) = &mut self.model {
+            m.set_pixels(image.width, image.height);
+        }
+        let shape = self.shape(&output);
+        self.output = Some(output.clone());
+        self.frozen = Some(Frozen {
+            image,
+            output,
+            shape,
+        });
+        // The transparent frame's buffers hold no background, whatever their size.
+        self.buffers.clear();
+        self.full_damage = true;
+        self.dirty = true;
+        self.frame_pending = false;
+        // The wait for the pointer starts over: the capture kept its report from being read.
+        self.mapped_at = Some(Instant::now());
+        // Now the overlay may have the pointer; the draw's commit applies this.
+        self.layer.set_input_region(None);
+        // This draws, and the frame callback it asks for also wakes the event loop to handle
+        // whatever the capture read off the socket for it.
+        self.tick(qh);
+        // A motion by nothing makes the compositor look again at what is under the pointer, and
+        // so report where it is.
+        self.pointer_device.motion(self.time(), 0.0, 0.0);
+        self.pointer_device.frame();
+        Ok(())
+    }
+
+    /// The frozen picture no longer matches what is under the overlay.
+    fn output_changed(&mut self) {
+        self.error.get_or_insert_with(|| {
+            anyhow::anyhow!("the output changed after its picture was taken")
+        });
+    }
+
     fn draw(&mut self, qh: &QueueHandle<Self>) {
         let Some(model) = &self.model else { return };
-        let scale = self.scale.max(1);
-        let (w, h) = (self.width as i32 * scale, self.height as i32 * scale);
+        // With a picture, the buffer is exactly its size and the viewport fits it to the surface.
+        let (w, h, scale, density) = match &self.frozen {
+            Some(f) => (
+                f.image.width as i32,
+                f.image.height as i32,
+                1,
+                f.image.width as f32 / self.width.max(1) as f32,
+            ),
+            None => {
+                let scale = self.scale.max(1);
+                (
+                    self.width as i32 * scale,
+                    self.height as i32 * scale,
+                    scale,
+                    scale as f32,
+                )
+            }
+        };
         if w <= 0 || h <= 0 {
             return;
         }
+        let background = self.frozen.as_ref().map(|f| &f.image);
         let stride = w * 4;
         if self
             .buffers
@@ -497,12 +668,16 @@ impl App {
                 .pool
                 .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
             {
-                Ok((buffer, _)) => {
-                    // Pool memory may hold an old frame: clear all of it the first time.
-                    self.buffers.push(Slot {
-                        buffer,
-                        content: Damage::full(w, h),
-                    });
+                Ok((buffer, bytes)) => {
+                    // Pool memory may hold an old frame: fill or clear all of it the first time.
+                    let content = match background {
+                        Some(image) => {
+                            bytes[..image.data.len()].copy_from_slice(&image.data);
+                            None
+                        }
+                        None => Damage::full(w, h),
+                    };
+                    self.buffers.push(Slot { buffer, content });
                     self.buffers.len() - 1
                 }
                 Err(e) => {
@@ -515,14 +690,24 @@ impl App {
         let Some(bytes) = slot.buffer.canvas(&mut self.pool) else {
             return;
         };
-        let mut canvas = Canvas::new(bytes, w as u32, h as u32, scale as f32);
-        if let Some(old) = slot.content {
-            canvas.clear(old);
+        let mut canvas = Canvas::new(bytes, w as u32, h as u32, density);
+        match background {
+            Some(image) => {
+                if let Some(old) = slot.content {
+                    canvas.restore(old, &image.data);
+                }
+            }
+            None => {
+                if let Some(old) = slot.content {
+                    canvas.clear(old);
+                }
+                // Each buffer is cleared whole when it is made, and of what it showed before
+                // each frame.
+                canvas.assume_transparent();
+            }
         }
-        // Each buffer is cleared whole when it is made, and of what it showed before each frame.
-        canvas.assume_transparent();
         if !self.blank
-            && let Err(e) = crate::scene::draw(&mut canvas, &mut self.font, model)
+            && let Err(e) = crate::scene::draw(&mut canvas, &mut self.font, model, background)
         {
             self.error = Some(e);
             return;
@@ -538,6 +723,11 @@ impl App {
 
         let surface = self.layer.wl_surface();
         surface.set_buffer_scale(scale);
+        if self.frozen.is_some()
+            && let Some(viewport) = &self.viewport
+        {
+            viewport.set_destination(self.width as i32, self.height as i32);
+        }
         if let Some(d) = damage {
             surface.damage_buffer(d.x0, d.y0, d.width(), d.height());
         }
@@ -565,8 +755,8 @@ impl App {
         Ok(())
     }
 
-    /// Ends the session: the exit code, and the screenshot command still to run, if any.
-    fn finish(self, conn: &Connection) -> Result<(i32, Option<(Screenshot, String)>)> {
+    /// Ends the session: the exit code, and what is left to do, if anything.
+    fn finish(self, conn: &Connection) -> Result<(i32, Option<Job>)> {
         match self.done {
             Some(Done::Exit { code, print }) => {
                 if print {
@@ -595,7 +785,38 @@ impl App {
                     .as_ref()
                     .map(|m| m.config().screenshot.clone())
                     .unwrap_or_default();
-                Ok((0, Some((shot, geometry))))
+                if !shot.command.is_empty() {
+                    return Ok((0, Some(Job::Command(shot, geometry))));
+                }
+                // The overlay is off the screen by now.
+                let output = self
+                    .target_output()
+                    .context("cannot tell which output the selection is on")?;
+                let image = self.take_picture(conn, &output)?.crop(
+                    area,
+                    self.width as f64,
+                    self.height as f64,
+                );
+                Ok((0, Some(Job::Save(shot, image))))
+            }
+            Some(Done::Pick(x, y)) => {
+                self.hide(conn)?;
+                let pick = self
+                    .model
+                    .as_ref()
+                    .map(|m| m.config().pick.clone())
+                    .unwrap_or_default();
+                let rgb = self
+                    .frozen
+                    .as_ref()
+                    .and_then(|f| f.image.rgb(x as i64, y as i64))
+                    .context("the picked pixel is outside the picture")?;
+                let job = Job::Colour {
+                    value: crate::pick::format(pick.format, rgb),
+                    notify: pick.notify,
+                    print: self.oneshot,
+                };
+                Ok((0, Some(job)))
             }
             None => Ok((0, None)),
         }
@@ -607,7 +828,8 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-fn capture(shot: &Screenshot, geometry: &str) -> Result<()> {
+/// The name for a new screenshot, its directory made.
+fn screenshot_file(shot: &Screenshot) -> Result<String> {
     let pattern = expand_home(&shot.file).to_string_lossy().into_owned();
     let mut file = String::new();
     // The pattern was checked when the config was read; this only guards against a panic.
@@ -616,6 +838,11 @@ fn capture(shot: &Screenshot, geometry: &str) -> Result<()> {
     if let Some(dir) = std::path::Path::new(&file).parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
+    Ok(file)
+}
+
+fn run_screenshot(shot: &Screenshot, geometry: &str) -> Result<()> {
+    let file = screenshot_file(shot)?;
     let command = shot
         .command
         .replace("{geometry}", &quote(geometry))
@@ -627,12 +854,59 @@ fn capture(shot: &Screenshot, geometry: &str) -> Result<()> {
     if !status.success() {
         bail!("screenshot command failed ({status}): {command}");
     }
+    announce_screenshot(shot, &file);
+    Ok(())
+}
+
+fn save_screenshot(shot: &Screenshot, image: Image) -> Result<()> {
+    let file = screenshot_file(shot)?;
+    std::fs::write(&file, image.png()?).with_context(|| format!("writing {file}"))?;
+    announce_screenshot(shot, &file);
+    Ok(())
+}
+
+fn announce_screenshot(shot: &Screenshot, file: &str) {
     if shot.notify {
-        let _ = std::process::Command::new("notify-send")
-            .args(["-t", "1000", "Screenshot taken", &file])
-            .status();
+        notify("1000", "Screenshot taken", file);
     }
     println!("{file}");
+}
+
+/// A desktop notification, if there is a notify-send to send it.
+fn notify(millis: &str, summary: &str, body: &str) {
+    let _ = std::process::Command::new("notify-send")
+        .args(["-t", millis, summary, body])
+        .status();
+}
+
+/// Prints the picked colour, or puts it on the clipboard.
+fn hand_over(value: &str, announce: bool, print: bool) -> Result<()> {
+    if print {
+        println!("{value}");
+        return Ok(());
+    }
+    // wl-copy leaves a process behind to serve the clipboard. It must not hold our output open, or
+    // a caller reading it would wait until the clipboard changes.
+    let mut child = std::process::Command::new("wl-copy")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("running wl-copy (from wl-clipboard) to copy {value}"))?;
+    let written = child
+        .stdin
+        .take()
+        .map(|mut stdin| std::io::Write::write_all(&mut stdin, value.as_bytes()));
+    let status = child.wait().context("waiting for wl-copy")?;
+    if !status.success() {
+        bail!("wl-copy failed ({status}) to copy {value}");
+    }
+    if let Some(Err(e)) = written {
+        return Err(e).with_context(|| format!("sending {value} to wl-copy"));
+    }
+    if announce {
+        notify("2000", "Colour copied", value);
+    }
     Ok(())
 }
 
@@ -676,6 +950,9 @@ impl CompositorHandler for App {
         _: &wl_surface::WlSurface,
         output: &wl_output::WlOutput,
     ) {
+        if self.frozen.as_ref().is_some_and(|f| f.output != *output) {
+            self.output_changed();
+        }
         self.output = Some(output.clone());
         self.flush_warp();
     }
@@ -697,7 +974,21 @@ impl OutputHandler for App {
 
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        let shape = self.shape(&output);
+        if self
+            .frozen
+            .as_ref()
+            .is_some_and(|f| f.output == output && f.shape != shape)
+        {
+            self.output_changed();
+        }
+    }
 
     fn output_destroyed(
         &mut self,
@@ -705,6 +996,9 @@ impl OutputHandler for App {
         _: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
+        if self.frozen.as_ref().is_some_and(|f| f.output == output) {
+            self.output_changed();
+        }
         if self.output.as_ref() == Some(&output) {
             self.output = None;
         }
@@ -714,6 +1008,9 @@ impl OutputHandler for App {
 impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
         // The compositor took the overlay away, for instance because its output went away.
+        if self.frozen.is_some() {
+            self.output_changed();
+        }
         self.done.get_or_insert(Done::Exit {
             code: 0,
             print: false,
@@ -732,6 +1029,10 @@ impl LayerShellHandler for App {
         trace("configured");
         if w == 0 || h == 0 {
             self.error = Some(anyhow::anyhow!("the compositor gave the overlay no size"));
+            return;
+        }
+        if self.frozen.is_some() && (w, h) != (self.width, self.height) {
+            self.output_changed();
             return;
         }
         (self.width, self.height) = (w, h);
@@ -883,6 +1184,13 @@ impl KeyboardHandler for App {
         }
         let Some(stroke) = stroke else { return };
         let Some(m) = &mut self.model else { return };
+        if !m.ready() {
+            // Only exiting works until the picture is there, and the pointer stays untracked.
+            let effects = m.press(event.raw_code, stroke);
+            self.apply(effects);
+            self.tick(qh);
+            return;
+        }
         if !m.pointer_known {
             // A key before the compositor reported the pointer: go with the guess from here on.
             m.assume_pointer();
@@ -998,6 +1306,30 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for App {
         _: &mut Self,
         _: &ZwlrVirtualPointerV1,
         _: <ZwlrVirtualPointerV1 as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpViewporter, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &WpViewporter,
+        _: <WpViewporter as wayland_client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<WpViewport, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &WpViewport,
+        _: <WpViewport as wayland_client::Proxy>::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,

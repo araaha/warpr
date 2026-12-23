@@ -27,8 +27,18 @@ key2 = { background = "#fabd2f", text = "#242424" }
 selection = "#83a59840"
 accent = "#83a598"
 file = "~/Screenshots/%Y-%m-%d-%H%M%S-screenshot.png"
-command = "grim -g {geometry} {file}"
+# Empty: warpr takes the picture itself. To use another program, give a command for `sh -c`,
+# such as "grim -g {geometry} {file}".
+command = ""
 notify = true
+
+[pick]
+format = "hex"      # "hex" (#rrggbb), "rgb" (rgb(r, g, b)) or "hsl" (hsl(h, s%, l%))
+notify = true
+hold_delay = 100    # milliseconds a movement key is held before the pointer glides
+lens_pixels = 15    # pixels across the lens, odd
+lens_zoom = 8       # size of each in the lens, in logical pixels
+accent = "#83a598"
 
 [keys]
 exit = ["<C-c>"]
@@ -42,3 +52,4 @@ end = ["L"]
 hint_activation = ["<A-x>"]
 activation = ["<A-c>"]
 screenshot_capture = ["y", "Y"]
+pick_copy = ["y", "Y"]
