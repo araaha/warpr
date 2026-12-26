@@ -178,10 +178,6 @@ pub struct Damage {
 }
 
 impl Damage {
-    pub fn full(width: i32, height: i32) -> Option<Self> {
-        Self::new(0, 0, width, height)
-    }
-
     fn new(x0: i32, y0: i32, x1: i32, y1: i32) -> Option<Self> {
         (x1 > x0 && y1 > y0).then_some(Self { x0, y0, x1, y1 })
     }
@@ -209,6 +205,44 @@ impl Damage {
     pub fn height(&self) -> i32 {
         self.y1 - self.y0
     }
+
+    pub fn pixels(&self) -> usize {
+        self.width() as usize * self.height() as usize
+    }
+}
+
+/// Copies `area` of a canvas with `row` bytes to a line into `out`, which holds the part `held` of
+/// that canvas.
+///
+/// Memory new to `out` is found page by page by the kernel, which for something the size of an
+/// output takes tens of milliseconds, so large areas are shared out over threads.
+pub fn copy_area(canvas: &[u8], row: usize, area: Damage, out: &mut [u8], held: Damage) {
+    const LARGE: usize = 1 << 18;
+    let stride = held.width() as usize * 4;
+    let bytes = area.width() as usize * 4;
+    let (left, indent) = (area.x0 as usize * 4, (area.x0 - held.x0) as usize * 4);
+    let skipped = (area.y0 - held.y0) as usize * stride;
+    let out = &mut out[skipped..skipped + area.height() as usize * stride];
+    let copy = |first: usize, part: &mut [u8]| {
+        for (line, to) in part.chunks_exact_mut(stride).enumerate() {
+            let from = (area.y0 as usize + first + line) * row + left;
+            to[indent..indent + bytes].copy_from_slice(&canvas[from..from + bytes]);
+        }
+    };
+    let threads = match area.pixels() {
+        ..LARGE => 1,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
+    };
+    if threads == 1 {
+        return copy(0, out);
+    }
+    let lines = (area.height() as usize).div_ceil(threads);
+    std::thread::scope(|scope| {
+        for (i, part) in out.chunks_mut(lines * stride).enumerate() {
+            let copy = &copy;
+            scope.spawn(move || copy(i * lines, part));
+        }
+    });
 }
 
 pub struct Canvas<'a> {
@@ -530,6 +564,35 @@ mod tests {
     }
 
     #[test]
+    fn areas_copy_the_same_on_one_thread_or_many() {
+        let (w, h) = (700usize, 601usize);
+        let canvas: Vec<u8> = (0..w * h * 4).map(|i| (i * 31 / 7) as u8).collect();
+        for (x0, y0, x1, y1) in [(3, 5, 40, 9), (0, 0, 700, 601), (1, 2, 699, 600)] {
+            let area = Damage::new(x0, y0, x1, y1).unwrap();
+            // Shared memory comes in slots that may be longer than what they hold.
+            let mut out = vec![0; (area.width() * area.height() * 4) as usize + 64];
+            copy_area(&canvas, w * 4, area, &mut out, area);
+            let want: Vec<u8> = (y0..y1)
+                .flat_map(|y| (x0 * 4..x1 * 4).map(move |x| (y as usize) * w * 4 + x as usize))
+                .map(|i| canvas[i])
+                .collect();
+            assert!(out[..want.len()] == want, "{area:?}");
+            assert_eq!(out[want.len()..], [0; 64]);
+
+            // Into a buffer for the whole canvas, only the area changes.
+            let all = Damage::new(0, 0, w as i32, h as i32).unwrap();
+            let mut out = vec![9; canvas.len()];
+            copy_area(&canvas, w * 4, area, &mut out, all);
+            let right = out.iter().enumerate().all(|(i, &b)| {
+                let (x, y) = ((i / 4 % w) as i32, (i / 4 / w) as i32);
+                let inside = (x0..x1).contains(&x) && (y0..y1).contains(&y);
+                b == if inside { canvas[i] } else { 9 }
+            });
+            assert!(right, "{area:?}");
+        }
+    }
+
+    #[test]
     fn damage_union_and_clipping() {
         let a = Damage::new(0, 0, 2, 2);
         let b = Damage::new(5, 5, 6, 8);
@@ -539,7 +602,7 @@ mod tests {
         let mut bytes = vec![0u8; 4 * 4 * 4];
         let mut canvas = Canvas::new(&mut bytes, 4, 4, 1.0);
         canvas.fill_rect(-10.0, -10.0, 100.0, 100.0, Color::rgb(0xffffff));
-        assert_eq!(canvas.drawn(), Damage::full(4, 4));
+        assert_eq!(canvas.drawn(), Damage::new(0, 0, 4, 4));
     }
 
     #[test]

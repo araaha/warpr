@@ -1,8 +1,12 @@
 //! The Wayland side: a full-screen layer-shell overlay that takes the keyboard, and a wlr
 //! virtual pointer that moves, clicks and scrolls.
 //!
+//! The overlay itself is a single transparent pixel stretched over the output. What there is to see
+//! is drawn on a subsurface no bigger than needed, as filling buffers the size of an output takes
+//! tens of milliseconds that the user would spend waiting.
+//!
 //! `--pick` takes a picture of the output and shows that very buffer on the overlay, one buffer
-//! pixel to one output pixel, with the lens and all else on a subsurface no bigger than needed.
+//! pixel to one output pixel.
 //! With one output the picture is taken before the overlay is up. With more, the overlay first
 //! maps transparent to learn which one it is on.
 //!
@@ -57,7 +61,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::{
 use crate::capture::{self, Image, Picture};
 use crate::config::{Config, Screenshot, expand_home};
 use crate::model::{Area, Effect, Mode, Model, Start};
-use crate::render::{Canvas, Damage, LazyFont};
+use crate::render::{Canvas, Damage, LazyFont, copy_area};
 
 /// Absolute pointer positions are sent in units this many times finer than a logical pixel, so
 /// slow movement on a scaled output is not rounded away.
@@ -66,17 +70,14 @@ const SUBPIXEL: f64 = 16.0;
 /// How long to wait for the compositor to say where the pointer is before drawing at a guess.
 const POINTER_WAIT: Duration = Duration::from_millis(100);
 
-/// How long the lens may keep the keyboard from being set up.
+/// How long drawing may keep the keyboard from being set up.
 const KEYBOARD_WAIT: Duration = Duration::from_millis(30);
+
+/// From one part in this many of the canvas on, what is drawn goes in a buffer for all of it.
+const WHOLE_SHARE: usize = 8;
 
 /// The longest to wait for the compositor to show the cleared overlay before a screenshot.
 const BLANK_WAIT: Duration = Duration::from_millis(150);
-
-/// A shm buffer and the box of it that holds something other than transparency.
-struct Slot {
-    buffer: Buffer,
-    content: Option<Damage>,
-}
 
 enum Done {
     Exit {
@@ -112,15 +113,55 @@ struct Frozen {
     shape: Option<Shape>,
 }
 
-/// Pick mode's surface for what is drawn over the picture.
+/// A buffer for the whole canvas and the box of it that holds something.
+struct Whole {
+    buffer: Buffer,
+    content: Option<Damage>,
+}
+
+/// The surface for all that warpr draws.
 struct Marks {
     surface: wl_surface::WlSurface,
     subsurface: wl_subsurface::WlSubsurface,
     viewport: WpViewport,
-    /// A canvas of the picture's size, of which only the part with something on it is ever handed
+    /// A canvas for the whole output, of which only the part with something on it is ever handed
     /// to the compositor, or even touched.
     canvas: Vec<u8>,
+    /// The canvas's size in pixels.
+    size: (u32, u32),
+    /// The box of what is on the canvas.
+    on_canvas: Option<Damage>,
+    /// The box of what the compositor has now.
     drawn: Option<Damage>,
+    /// Buffers to use in turn while much of the canvas is drawn on. A buffer of just the right
+    /// size would then be a new and large one each time that size changes.
+    whole: Vec<Whole>,
+    /// What the compositor has now is one of those.
+    whole_shown: bool,
+}
+
+impl Marks {
+    /// Hands over a buffer that holds the part `held` of the canvas, in which `damage` (also in
+    /// the canvas's pixels) is new, to show at `x, y, w, h` on the overlay.
+    fn show(
+        &self,
+        buffer: &Buffer,
+        damage: Option<Damage>,
+        held: Damage,
+        (x, y, w, h): (i32, i32, i32, i32),
+    ) -> Result<()> {
+        self.subsurface.set_position(x, y);
+        self.viewport.set_destination(w, h);
+        if let Some(d) = damage {
+            self.surface
+                .damage_buffer(d.x0 - held.x0, d.y0 - held.y0, d.width(), d.height());
+        }
+        buffer
+            .attach_to(&self.surface)
+            .context("attaching the buffer")?;
+        self.surface.commit();
+        Ok(())
+    }
 }
 
 struct App {
@@ -132,15 +173,12 @@ struct App {
     shm: Shm,
     layer: LayerSurface,
     pool: SlotPool,
-    buffers: Vec<Slot>,
-    /// What the buffer the compositor has now shows, for working out what the next one changes.
-    shown: Option<Damage>,
-    /// The next frame must be damaged whole (the first frame, or after a resize).
-    full_damage: bool,
     pointer_device: ZwlrVirtualPointerV1,
-    /// Pick mode only: shows a buffer of any size at the surface's size.
-    viewport: Option<WpViewport>,
-    marks: Option<Marks>,
+    /// Shows a buffer of any size at the overlay's size.
+    viewport: WpViewport,
+    /// The overlay's size when it was last given a buffer.
+    based: Option<(u32, u32)>,
+    marks: Marks,
     /// The picture, if it was taken before the overlay was up.
     early: Option<(capture::Frozen, wl_output::WlOutput)>,
     frozen: Option<Frozen>,
@@ -161,6 +199,9 @@ struct App {
     width: u32,
     height: u32,
     scale: i32,
+    /// Whether `scale` is the output's and not a guess. Nothing is drawn at a guess, which would
+    /// show as blurred until the right scale is known.
+    scale_known: bool,
     output: Option<wl_output::WlOutput>,
     /// Where the real pointer was when it entered the overlay, before the model existed.
     entered_at: Option<(f64, f64)>,
@@ -229,31 +270,29 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
     if native {
         capture::require(&globals)?;
     }
-    let viewporter: Option<WpViewporter> = (start == Start::Pick)
-        .then(|| globals.bind(&qh, 1..=1, ()))
-        .transpose()
-        .context("the compositor has no wp_viewporter, which --pick needs")?;
+    let viewporter: WpViewporter = globals
+        .bind(&qh, 1..=1, ())
+        .context("the compositor has no wp_viewporter")?;
 
     let surface = compositor.create_surface(&qh);
-    let marks = match &viewporter {
-        Some(viewporter) => {
-            let sub = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
-                .context("wl_subcompositor is missing")?;
-            let (subsurface, over) = sub.create_subsurface(surface.clone(), &qh);
-            // The pointer is always on the overlay itself.
-            let empty = Region::new(&compositor).context("creating an input region")?;
-            over.set_input_region(Some(empty.wl_region()));
-            Some(Marks {
-                viewport: viewporter.get_viewport(&over, &qh, ()),
-                surface: over,
-                subsurface,
-                canvas: Vec::new(),
-                drawn: None,
-            })
-        }
-        None => None,
+    let sub = SubcompositorState::bind(compositor.wl_compositor().clone(), &globals, &qh)
+        .context("wl_subcompositor is missing")?;
+    let (subsurface, over) = sub.create_subsurface(surface.clone(), &qh);
+    // The pointer is always on the overlay itself.
+    let empty = Region::new(&compositor).context("creating an input region")?;
+    over.set_input_region(Some(empty.wl_region()));
+    let marks = Marks {
+        viewport: viewporter.get_viewport(&over, &qh, ()),
+        surface: over,
+        subsurface,
+        canvas: Vec::new(),
+        size: (0, 0),
+        on_canvas: None,
+        drawn: None,
+        whole: Vec::new(),
+        whole_shown: false,
     };
-    let viewport = viewporter.map(|v| v.get_viewport(&surface, &qh, ()));
+    let viewport = viewporter.get_viewport(&surface, &qh, ());
     let layer = layer_shell.create_layer_surface(&qh, surface, Layer::Overlay, Some("warpr"), None);
     layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
     layer.set_exclusive_zone(-1);
@@ -291,11 +330,9 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
         shm,
         layer,
         pool,
-        buffers: Vec::new(),
-        shown: None,
-        full_damage: true,
         pointer_device,
         viewport,
+        based: None,
         marks,
         early,
         frozen: None,
@@ -312,6 +349,7 @@ pub fn run(config: Config, start: Start, oneshot: bool) -> Result<i32> {
         width: 0,
         height: 0,
         scale: 1,
+        scale_known: false,
         output: None,
         entered_at: None,
         passthrough: false,
@@ -588,6 +626,9 @@ impl App {
 
     /// What follows every round of events.
     fn step(&mut self, conn: &Connection, qh: &QueueHandle<Self>) {
+        // What a handler just committed can be on its way while more is drawn. The event loop
+        // reports any error.
+        let _ = conn.flush();
         self.tick(qh);
         if self.wants_picture()
             && let Err(e) = self.freeze(conn, qh)
@@ -605,11 +646,11 @@ impl App {
         }
     }
 
-    /// How much longer to put off setting up the keyboard, while it is put off: until the lens is
-    /// drawn, but not long, as the overlay already keeps keys from everything else.
+    /// How much longer to put off setting up the keyboard, while it is put off: until something
+    /// is drawn, but not long, as the overlay already keeps keys from everything else.
     fn keyboard_wait(&self) -> Option<Duration> {
         self.keyboard_seat.as_ref()?;
-        if self.marks.as_ref().is_some_and(|m| m.drawn.is_some()) {
+        if self.marks.drawn.is_some() {
             return Some(Duration::ZERO);
         }
         Some(KEYBOARD_WAIT.saturating_sub(self.mapped_at?.elapsed()))
@@ -703,9 +744,8 @@ impl App {
         let surface = self.layer.wl_surface();
         surface.set_buffer_scale(1);
         surface.set_buffer_transform(picture.buffer_transform());
-        if let Some(viewport) = &self.viewport {
-            viewport.set_destination(self.width as i32, self.height as i32);
-        }
+        self.viewport
+            .set_destination(self.width as i32, self.height as i32);
         surface.attach(Some(picture.buffer()), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         // Whatever the picture's alpha channel holds, nothing below may show through.
@@ -767,96 +807,32 @@ impl App {
     }
 
     fn draw(&mut self, qh: &QueueHandle<Self>) {
-        let Some(model) = &self.model else { return };
-        if self.start == Start::Pick {
-            let result = if self.frozen.is_some() {
-                self.draw_marks()
-            } else if self.early.is_none() {
-                self.draw_nothing()
-            } else {
-                return;
-            };
-            if let Err(e) = result {
+        if self.model.is_none() || self.early.is_some() {
+            return;
+        }
+        if self.frozen.is_none() && self.based != Some((self.width, self.height)) {
+            if let Err(e) = self.draw_base() {
                 self.error = Some(e);
                 return;
             }
-            return self.commit(qh);
+            if !self.blank {
+                self.commit(qh);
+                // The marks follow right behind, not held up by the wait for this frame.
+                self.dirty = self.start != Start::Pick;
+                self.frame_pending = false;
+                return;
+            }
         }
-        let scale = self.scale.max(1);
-        let (w, h) = (self.width as i32 * scale, self.height as i32 * scale);
-        if w <= 0 || h <= 0 {
+        if !self.scale_known && self.frozen.is_none() && !self.blank {
             return;
         }
-        let stride = w * 4;
-        if self
-            .buffers
-            .first()
-            .is_some_and(|s| s.buffer.height() != h || s.buffer.stride() != stride)
-        {
-            self.buffers.clear();
-            self.full_damage = true;
+        match self.draw_marks() {
+            // Committing this would only make the first thing to draw, such as the cursor once the
+            // pointer is reported, wait for a frame that shows nothing.
+            Ok(false) if self.frozen.is_none() && !self.blank => self.dirty = false,
+            Ok(_) => self.commit(qh),
+            Err(e) => self.error = Some(e),
         }
-        let free = self
-            .buffers
-            .iter()
-            .position(|s| s.buffer.canvas(&mut self.pool).is_some());
-        let index = match free {
-            Some(i) => i,
-            None => match self
-                .pool
-                .create_buffer(w, h, stride, wl_shm::Format::Argb8888)
-            {
-                Ok((buffer, _)) => {
-                    // Pool memory may hold an old frame: clear all of it the first time.
-                    self.buffers.push(Slot {
-                        buffer,
-                        content: Damage::full(w, h),
-                    });
-                    self.buffers.len() - 1
-                }
-                Err(e) => {
-                    self.error = Some(anyhow::anyhow!("allocating a {w}×{h} buffer: {e}"));
-                    return;
-                }
-            },
-        };
-        let slot = &mut self.buffers[index];
-        let Some(bytes) = slot.buffer.canvas(&mut self.pool) else {
-            return;
-        };
-        let mut canvas = Canvas::new(bytes, w as u32, h as u32, scale as f32);
-        if let Some(old) = slot.content {
-            canvas.clear(old);
-        }
-        // Each buffer is cleared whole when it is made, and of what it showed before each frame.
-        canvas.assume_transparent();
-        if !self.blank
-            && let Err(e) = crate::scene::draw(&mut canvas, &mut self.font, model, None)
-        {
-            self.error = Some(e);
-            return;
-        }
-        let drawn = canvas.drawn();
-        slot.content = drawn;
-        // What changed since the buffer on screen: what it showed and what this one shows.
-        let damage = if self.full_damage {
-            Damage::full(w, h)
-        } else {
-            Damage::union(self.shown, drawn)
-        };
-
-        let surface = self.layer.wl_surface();
-        surface.set_buffer_scale(scale);
-        if let Some(d) = damage {
-            surface.damage_buffer(d.x0, d.y0, d.width(), d.height());
-        }
-        if let Err(e) = self.buffers[index].buffer.attach_to(surface) {
-            self.error = Some(anyhow::anyhow!("attaching the buffer: {e}"));
-            return;
-        }
-        self.shown = drawn;
-        self.full_damage = false;
-        self.commit(qh);
     }
 
     /// Shows what was attached, and asks to hear when the next frame is due.
@@ -871,80 +847,147 @@ impl App {
         self.mapped_at.get_or_insert_with(Instant::now);
     }
 
-    /// Pick mode before its picture: a single transparent pixel, stretched over the output.
-    fn draw_nothing(&mut self) -> Result<()> {
+    /// Puts the overlay up with nothing to see on it.
+    fn draw_base(&mut self) -> Result<()> {
         let (buffer, bytes) = self
             .pool
             .create_buffer(1, 1, 4, wl_shm::Format::Argb8888)
             .context("allocating a buffer")?;
         bytes.fill(0);
         let surface = self.layer.wl_surface();
-        if let Some(viewport) = &self.viewport {
-            viewport.set_destination(self.width as i32, self.height as i32);
-        }
+        self.viewport
+            .set_destination(self.width as i32, self.height as i32);
         surface.damage_buffer(0, 0, 1, 1);
         buffer.attach_to(surface).context("attaching the buffer")?;
+        self.based = Some((self.width, self.height));
         Ok(())
     }
 
-    /// Pick mode: draws over the picture. The overlay's next commit shows it.
-    fn draw_marks(&mut self) -> Result<()> {
-        let (Some(frozen), Some(marks), Some(model)) = (&self.frozen, &mut self.marks, &self.model)
-        else {
-            return Ok(());
+    /// Draws all there is to see, which the overlay's next commit shows. False if there was
+    /// nothing before and still is not.
+    fn draw_marks(&mut self) -> Result<bool> {
+        let Some(model) = &self.model else {
+            return Ok(false);
         };
-        let (w, h) = (frozen.picture.width, frozen.picture.height);
+        let marks = &mut self.marks;
+        let picture = self.frozen.as_ref().map(|f| &f.picture);
+        let scale = self.scale.max(1) as u32;
+        let (w, h) = picture.map_or((self.width * scale, self.height * scale), |p| {
+            (p.width, p.height)
+        });
+        let logical = (self.width, self.height);
+        let pixels = (w as i32, h as i32);
+        let all = Damage {
+            x0: 0,
+            y0: 0,
+            x1: pixels.0,
+            y1: pixels.1,
+        };
+        let is_large = |area: Damage| area.pixels() * WHOLE_SHARE >= all.pixels();
         let row = w as usize * 4;
-        // Fresh zeroed memory costs nothing until it is touched.
-        if marks.canvas.is_empty() {
+        if marks.size != (w, h) {
+            // Fresh zeroed memory costs nothing until it is touched.
             marks.canvas = vec![0; row * h as usize];
+            marks.on_canvas = None;
+            marks.size = (w, h);
+            marks.whole.clear();
+            marks.whole_shown = false;
         }
-        let density = w as f32 / self.width.max(1) as f32;
-        let mut canvas = Canvas::new(&mut marks.canvas, w, h, density);
-        if let Some(old) = marks.drawn {
-            canvas.clear(old);
-        }
-        canvas.assume_transparent();
-        let result = crate::scene::draw(&mut canvas, &mut self.font, model, Some(&frozen.picture));
-        let before = std::mem::replace(&mut marks.drawn, canvas.drawn());
-        result?;
-        let Some(drawn) = marks.drawn else {
-            if before.is_some() {
-                marks.surface.attach(None, 0, 0);
-                marks.surface.commit();
+        let density = w as f32 / logical.0.max(1) as f32;
+        let (font, blank) = (&mut self.font, self.blank);
+        // Draws on `bytes`, transparent but for `old`, and returns the box of what it then holds.
+        let mut draw = |bytes: &mut [u8], old: Option<Damage>| -> Result<Option<Damage>> {
+            let mut canvas = Canvas::new(bytes, w, h, density);
+            if let Some(old) = old {
+                canvas.clear(old);
             }
-            return Ok(());
+            canvas.assume_transparent();
+            if !blank {
+                crate::scene::draw(&mut canvas, font, model, picture)?;
+            }
+            Ok(canvas.drawn())
         };
-        let Patch { area, x, y, w, h } =
-            patch(drawn, (w as i32, h as i32), (self.width, self.height));
-        let stride = area.width() * 4;
-        let (buffer, bytes) = self
-            .pool
-            .create_buffer(
-                area.width(),
-                area.height(),
-                stride,
-                wl_shm::Format::Argb8888,
-            )
-            .with_context(|| format!("allocating a {}×{} buffer", area.width(), area.height()))?;
-        for (line, to) in bytes
-            .chunks_exact_mut(stride as usize)
-            .take(area.height() as usize)
-            .enumerate()
+
+        let before = marks.drawn.take();
+        let free = marks
+            .whole
+            .iter()
+            .position(|b| b.buffer.canvas(&mut self.pool).is_some());
+        // With much on screen already there will be again: a buffer that is at hand is then drawn
+        // on as it is, without the canvas and a copy.
+        let index = if let Some(index) = free
+            && marks.whole_shown
+            && before.is_some_and(is_large)
         {
-            let from = (area.y0 as usize + line) * row + area.x0 as usize * 4;
-            to.copy_from_slice(&marks.canvas[from..from + stride as usize]);
-        }
-        marks.subsurface.set_position(x, y);
-        marks.viewport.set_destination(w, h);
-        marks
-            .surface
-            .damage_buffer(0, 0, area.width(), area.height());
-        buffer
-            .attach_to(&marks.surface)
-            .context("attaching the buffer")?;
-        marks.surface.commit();
-        Ok(())
+            let Whole { buffer, content } = &mut marks.whole[index];
+            let bytes = buffer
+                .canvas(&mut self.pool)
+                .context("the buffer is in use")?;
+            *content = draw(bytes, *content)?;
+            marks.drawn = *content;
+            index
+        } else {
+            marks.on_canvas = draw(&mut marks.canvas, marks.on_canvas)?;
+            marks.drawn = marks.on_canvas;
+            let Some(drawn) = marks.drawn else {
+                if before.is_some() {
+                    marks.whole_shown = false;
+                    marks.surface.attach(None, 0, 0);
+                    marks.surface.commit();
+                }
+                return Ok(before.is_some());
+            };
+            let Patch { area, x, y, w, h } = patch(drawn, pixels, logical);
+            if !is_large(area) {
+                let (buffer, bytes) = self
+                    .pool
+                    .create_buffer(
+                        area.width(),
+                        area.height(),
+                        area.width() * 4,
+                        wl_shm::Format::Argb8888,
+                    )
+                    .context("allocating a buffer")?;
+                copy_area(&marks.canvas, row, area, bytes, area);
+                marks.whole_shown = false;
+                marks.show(&buffer, Some(area), area, (x, y, w, h))?;
+                return Ok(true);
+            }
+            let index = match free {
+                Some(index) => index,
+                None => {
+                    let (buffer, _) = self
+                        .pool
+                        .create_buffer(pixels.0, pixels.1, pixels.0 * 4, wl_shm::Format::Argb8888)
+                        .context("allocating a buffer")?;
+                    // Its memory may hold anything, so all of it is to be replaced.
+                    marks.whole.push(Whole {
+                        buffer,
+                        content: Some(all),
+                    });
+                    marks.whole.len() - 1
+                }
+            };
+            let Whole { buffer, content } = &mut marks.whole[index];
+            let bytes = buffer
+                .canvas(&mut self.pool)
+                .context("the buffer is in use")?;
+            if let Some(changed) = Damage::union(*content, Some(drawn)) {
+                copy_area(&marks.canvas, row, changed, bytes, all);
+            }
+            *content = Some(drawn);
+            index
+        };
+        // What was on screen before, and what is now.
+        let damage = if marks.whole_shown {
+            Damage::union(before, marks.drawn)
+        } else {
+            Some(all)
+        };
+        marks.whole_shown = true;
+        let place = (0, 0, logical.0 as i32, logical.1 as i32);
+        marks.show(&marks.whole[index].buffer, damage, all, place)?;
+        Ok(true)
     }
 
     /// Takes the overlay off the screen and waits until the compositor has seen that.
@@ -1034,39 +1077,50 @@ struct Patch {
     h: i32,
 }
 
-/// The smallest part of a picture of `pixels` that holds `drawn` and starts and ends on whole
-/// logical pixels, as a subsurface must. All of it if the scale is not a whole number.
+/// The part of a canvas of `pixels` to show for `drawn`, or all of it if that is not a whole number
+/// of times the overlay's `logical` size.
+///
+/// It starts and ends on multiples of `ALIGN` with some room around `drawn`. A subsurface can only
+/// be placed on whole logical pixels, and at a fractional scale most of those lie between two
+/// pixels of the output, where the compositor would shift it or smear its edges.
 fn patch(drawn: Damage, pixels: (i32, i32), logical: (u32, u32)) -> Patch {
+    /// Whole output pixels at any scale in steps of a quarter, a fifth or a tenth.
+    const ALIGN: i32 = 20;
     let logical = (logical.0.max(1) as i32, logical.1.max(1) as i32);
     let s = (pixels.0 / logical.0).max(1);
-    if (logical.0 * s, logical.1 * s) != pixels {
-        return Patch {
-            area: Damage {
-                x0: 0,
-                y0: 0,
-                x1: pixels.0,
-                y1: pixels.1,
-            },
-            x: 0,
-            y: 0,
-            w: logical.0,
-            h: logical.1,
-        };
-    }
-    let (x, y) = (drawn.x0.div_euclid(s), drawn.y0.div_euclid(s));
-    let up = |v: i32| (v + s - 1).div_euclid(s);
-    let (w, h) = (up(drawn.x1) - x, up(drawn.y1) - y);
+    let whole = (logical.0 * s, logical.1 * s) == pixels;
+    let span = |from: i32, to: i32, end: i32| {
+        if !whole {
+            return (0, end);
+        }
+        let step = ALIGN * s;
+        let first = (from - s).div_euclid(step) * ALIGN;
+        let last = (to + s + step - 1).div_euclid(step) * ALIGN;
+        (first.max(0), last.min(end))
+    };
+    let (x0, x1) = span(drawn.x0, drawn.x1, logical.0);
+    let (y0, y1) = span(drawn.y0, drawn.y1, logical.1);
+    let area = if whole {
+        Damage {
+            x0: x0 * s,
+            y0: y0 * s,
+            x1: x1 * s,
+            y1: y1 * s,
+        }
+    } else {
+        Damage {
+            x0: 0,
+            y0: 0,
+            x1: pixels.0,
+            y1: pixels.1,
+        }
+    };
     Patch {
-        area: Damage {
-            x0: x * s,
-            y0: y * s,
-            x1: (x + w) * s,
-            y1: (y + h) * s,
-        },
-        x,
-        y,
-        w,
-        h,
+        area,
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
     }
 }
 
@@ -1162,9 +1216,13 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         qh: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         factor: i32,
     ) {
+        if surface != self.layer.wl_surface() {
+            return;
+        }
+        self.scale_known = true;
         if factor != self.scale {
             self.scale = factor;
             if self.frozen.is_some() {
@@ -1189,6 +1247,8 @@ impl CompositorHandler for App {
     fn frame(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.frame_pending = false;
         self.frames_done += 1;
+        // The compositor has had its chance to name another scale.
+        self.scale_known = true;
         // The compositor may have looked before the picture was up: it first waits for the card to
         // finish drawing that. By now it is.
         self.find_pointer();
@@ -1208,6 +1268,12 @@ impl CompositorHandler for App {
             self.output_changed();
         }
         self.output = Some(output.clone());
+        if !self.scale_known
+            && let Some(info) = self.outputs.info(output)
+        {
+            self.scale = info.scale_factor;
+            self.scale_known = true;
+        }
         self.flush_warp();
         self.find_pointer();
     }
@@ -1290,12 +1356,24 @@ impl LayerShellHandler for App {
             self.output_changed();
             return;
         }
-        if self.frozen.is_some() {
-            // Nothing changed. Configures that queued up during the capture arrive before the
-            // pointer's position, and a redraw for each would hold up the lens.
+        if self.model.is_some() && (w, h) == (self.width, self.height) {
+            // Compositors repeat themselves at startup, and each redraw would hold up the next.
             return;
         }
         (self.width, self.height) = (w, h);
+        if !self.scale_known {
+            // With one scale on every output, which one the overlay is on does not matter.
+            let mut scales = self
+                .outputs
+                .outputs()
+                .map(|o| self.outputs.info(&o).map(|i| i.scale_factor));
+            if let Some(Some(first)) = scales.next()
+                && scales.all(|s| s == Some(first))
+            {
+                self.scale = first;
+                self.scale_known = true;
+            }
+        }
         match &mut self.model {
             Some(m) => m.resize(w as f64, h as f64),
             None => {
@@ -1354,12 +1432,8 @@ impl SeatHandler for App {
         capability: Capability,
     ) {
         if capability == Capability::Keyboard && self.keyboard.is_none() {
-            if self.start == Start::Pick && self.frozen.is_none() {
-                // Compiling the keymap takes longer than the capture; the lens goes first.
-                self.keyboard_seat.get_or_insert_with(|| seat.clone());
-            } else {
-                self.set_up_keyboard(qh, &seat);
-            }
+            // Compiling the keymap takes several milliseconds; what there is to see goes first.
+            self.keyboard_seat.get_or_insert_with(|| seat.clone());
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             // Only to learn where the real pointer is when the overlay appears.
@@ -1613,19 +1687,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn patches_start_and_end_on_logical_pixels() {
-        let drawn = Damage {
-            x0: 3,
-            y0: 4,
-            x1: 8,
-            y1: 9,
-        };
-        let p = patch(drawn, (2880, 1800), (1440, 900));
-        assert_eq!((p.x, p.y, p.w, p.h), (1, 2, 3, 3));
-        let a = p.area;
-        assert_eq!((a.x0, a.y0, a.x1, a.y1), (2, 4, 8, 10));
-        // At scale 1 it is what was drawn.
-        assert_eq!(patch(drawn, (1440, 900), (1440, 900)).area, drawn);
+    fn patches_are_aligned_with_room_around() {
+        let at = |x0, y0, x1, y1| Damage { x0, y0, x1, y1 };
+        let p = patch(at(83, 43, 118, 77), (2880, 1800), (1440, 900));
+        assert_eq!((p.x, p.y, p.w, p.h), (40, 20, 20, 20));
+        assert_eq!(p.area, at(80, 40, 120, 80));
+        // What touches a multiple gets the next step too.
+        let p = patch(at(80, 40, 120, 80), (2880, 1800), (1440, 900));
+        assert_eq!((p.x, p.y, p.w, p.h), (20, 0, 60, 60));
+        // The output's edges are the limit.
+        let p = patch(at(0, 0, 1366, 768), (1366, 768), (1366, 768));
+        assert_eq!((p.x, p.y, p.w, p.h), (0, 0, 1366, 768));
+        assert_eq!(p.area, at(0, 0, 1366, 768));
     }
 
     #[test]

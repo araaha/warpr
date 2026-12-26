@@ -4,8 +4,8 @@ Keyboard pointer control for wlroots Wayland compositors (labwc, sway, river, Hy
 others), in the manner of [warpd](https://github.com/rvaiya/warpd). It also traces a rectangle
 from the pointer and takes a screenshot of it, and picks colours off a frozen screen.
 
-warpr needs a compositor with `wlr-layer-shell` and `wlr-virtual-pointer`. Screenshots and
-`--pick` also need `wlr-screencopy`, and `--pick` needs `wp_viewporter`.
+warpr needs a compositor with `wlr-layer-shell`, `wlr-virtual-pointer` and `wp_viewporter`.
+Screenshots and `--pick` also need `wlr-screencopy`.
 
 ## Install
 
