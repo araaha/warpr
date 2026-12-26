@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use crate::capture::Image;
+use crate::capture::Picture;
 use crate::config::Color;
 use crate::model::{Base, Mode, Model};
 use crate::render::{Canvas, Corners, Font, LazyFont};
@@ -17,13 +17,13 @@ const OUTSIDE: Color = Color::rgb(0x808080);
 /// Space between the target pixel and the lens, in logical pixels.
 const LENS_GAP: f32 = 16.0;
 
-/// Draws onto a transparent canvas, or in pick mode onto the frozen picture, `frozen`. Only hint
+/// Draws onto a transparent canvas, which in pick mode lies over the frozen picture, `frozen`. Only hint
 /// and pick modes need the font.
 pub fn draw(
     canvas: &mut Canvas,
     font: &mut LazyFont,
     model: &Model,
-    frozen: Option<&Image>,
+    frozen: Option<&Picture>,
 ) -> Result<()> {
     // Nothing may show before the picture is taken.
     if model.base == Base::Pick && frozen.is_none() {
@@ -69,7 +69,7 @@ fn ring(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, t: i32, color: 
 
 /// A mark around the target pixel and, beside it, the pixels around it magnified, with the
 /// colour written underneath.
-fn draw_lens(canvas: &mut Canvas, font: &mut Font, model: &Model, image: &Image) {
+fn draw_lens(canvas: &mut Canvas, font: &mut Font, model: &Model, image: &Picture) {
     let Some((tx, ty)) = model.pixel() else {
         return;
     };

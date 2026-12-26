@@ -1,21 +1,31 @@
 //! Pictures of an output through wlr-screencopy: what `--pick` freezes and screenshot mode saves.
 //!
+//! Screenshots are copied through shared memory into an [`Image`]. `--pick` instead keeps the very
+//! buffer the compositor filled, as a [`Picture`], and shows that: no pixel is copied by warpr. The
+//! buffer is graphics memory where possible, which the compositor fills in a few milliseconds
+//! rather than the tens it needs to read a whole output back into shared memory.
+//!
 //! A capture runs on an event queue of its own with a deadline, so a compositor that never
 //! answers cannot leave warpr hanging on to the keyboard.
 
+use std::cell::{OnceCell, RefCell};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use calloop::EventLoop;
 use calloop_wayland_source::WaylandSource;
-use smithay_client_toolkit::shm::{
-    Shm,
-    slot::{Buffer, SlotPool},
+use drm::buffer::{Buffer as _, DrmFourcc};
+use drm::control::{Device as _, dumbbuffer::DumbMapping};
+use smithay_client_toolkit::reexports::protocols::wp::linux_dmabuf::zv1::client::{
+    zwp_linux_buffer_params_v1::{self, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
 };
+use smithay_client_toolkit::shm::{Shm, raw::RawPool};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle, WEnum,
+    Connection, Dispatch, Proxy, QueueHandle, WEnum, event_created_child,
     globals::GlobalList,
-    protocol::{wl_output, wl_output::Transform, wl_shm},
+    protocol::{wl_buffer, wl_output, wl_output::Transform, wl_shm},
 };
 use wayland_protocols_wlr::screencopy::v1::client::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
@@ -39,15 +49,6 @@ pub struct Image {
 }
 
 impl Image {
-    /// The red, green and blue of the pixel at `x, y`, if that is inside the picture.
-    pub fn rgb(&self, x: i64, y: i64) -> Option<(u8, u8, u8)> {
-        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
-            return None;
-        }
-        let i = (y as usize * self.width as usize + x as usize) * 4;
-        Some((self.data[i + 2], self.data[i + 1], self.data[i]))
-    }
-
     /// The part `area` of an output `width` by `height` logical pixels that this is a picture of,
     /// at the picture's own resolution. At least a pixel each way.
     pub fn crop(&self, area: Area, width: f64, height: f64) -> Image {
@@ -125,6 +126,64 @@ fn bgra(format: wl_shm::Format, p: &[u8]) -> [u8; 4] {
     }
 }
 
+/// Appends a row of 4-byte pixels to `out` as B, G, R, A. Kept free of per-pixel branches so that
+/// it vectorises: a picture has millions of pixels and the user is waiting for it.
+fn push_row(format: wl_shm::Format, row: &[u8], out: &mut Vec<u8>) {
+    use wl_shm::Format as F;
+    let pixels = row.as_chunks::<4>().0;
+    match format {
+        F::Argb8888 | F::Xrgb8888 => {
+            out.extend(pixels.iter().flat_map(|&[b, g, r, _]| [b, g, r, 255]));
+        }
+        F::Abgr8888 | F::Xbgr8888 => {
+            out.extend(pixels.iter().flat_map(|&[r, g, b, _]| [b, g, r, 255]));
+        }
+        _ => out.extend(pixels.iter().flat_map(|p| bgra(format, p))),
+    }
+}
+
+/// Where the pixel `u, v` of the upright picture is in a frame `w` by `h` of an output with
+/// `transform`; the directions are grim's.
+fn source(
+    transform: Transform,
+    y_invert: bool,
+    (w, h): (usize, usize),
+    (u, v): (usize, usize),
+) -> (usize, usize) {
+    use Transform as T;
+    let (x, y) = match transform {
+        T::_90 => (v, h - 1 - u),
+        T::_180 => (w - 1 - u, h - 1 - v),
+        T::_270 => (w - 1 - v, u),
+        T::Flipped => (w - 1 - u, v),
+        T::Flipped90 => (v, u),
+        T::Flipped180 => (u, h - 1 - v),
+        T::Flipped270 => (w - 1 - v, h - 1 - u),
+        _ => (u, v),
+    };
+    (x, if y_invert { h - 1 - y } else { y })
+}
+
+fn turned(transform: Transform) -> bool {
+    use Transform as T;
+    matches!(transform, T::_90 | T::_270 | T::Flipped90 | T::Flipped270)
+}
+
+/// The transform a frame of an output with `transform` has if its rows are also upside down.
+fn with_y_invert(transform: Transform) -> Transform {
+    use Transform as T;
+    match transform {
+        T::_90 => T::Flipped90,
+        T::_180 => T::Flipped,
+        T::_270 => T::Flipped270,
+        T::Flipped => T::_180,
+        T::Flipped90 => T::_90,
+        T::Flipped180 => T::Normal,
+        T::Flipped270 => T::_270,
+        _ => T::Flipped180,
+    }
+}
+
 /// Turns a copied frame into the picture as the user sees it on an output with `transform`.
 fn convert(bytes: &[u8], frame: Frame, y_invert: bool, transform: Transform) -> Result<Image> {
     let Frame {
@@ -141,24 +200,17 @@ fn convert(bytes: &[u8], frame: Frame, y_invert: bool, transform: Transform) -> 
         bail!("the compositor sent a malformed frame ({width}×{height}, stride {stride})");
     }
     use Transform as T;
-    let turned = matches!(transform, T::_90 | T::_270 | T::Flipped90 | T::Flipped270);
-    let (out_w, out_h) = if turned { (h, w) } else { (w, h) };
+    let (out_w, out_h) = if turned(transform) { (h, w) } else { (w, h) };
     let mut data = Vec::with_capacity(out_w * out_h * 4);
     for v in 0..out_h {
+        if transform == T::Normal && bpp == 4 {
+            let start = if y_invert { h - 1 - v } else { v } * stride;
+            push_row(format, &bytes[start..start + w * 4], &mut data);
+            continue;
+        }
         for u in 0..out_w {
-            // Where the upright pixel (u, v) is in the frame; the directions are grim's.
-            let (x, y) = match transform {
-                T::_90 => (v, h - 1 - u),
-                T::_180 => (w - 1 - u, h - 1 - v),
-                T::_270 => (w - 1 - v, u),
-                T::Flipped => (w - 1 - u, v),
-                T::Flipped90 => (v, u),
-                T::Flipped180 => (u, h - 1 - v),
-                T::Flipped270 => (w - 1 - v, h - 1 - u),
-                _ => (u, v),
-            };
-            let row = if y_invert { h - 1 - y } else { y };
-            data.extend_from_slice(&bgra(format, &bytes[row * stride + x * bpp..]));
+            let (x, y) = source(transform, y_invert, (w, h), (u, v));
+            data.extend_from_slice(&bgra(format, &bytes[y * stride + x * bpp..]));
         }
     }
     Ok(Image {
@@ -168,37 +220,263 @@ fn convert(bytes: &[u8], frame: Frame, y_invert: bool, transform: Transform) -> 
     })
 }
 
+/// Graphics memory that the compositor can fill and show, and warpr can read.
+struct Dumb {
+    map: DumbMapping<'static>,
+    fd: OwnedFd,
+    stride: u32,
+    /// The compositor's drawing into it has finished.
+    finished: OnceCell<()>,
+}
+
+/// A graphics card's node, for making a buffer on it.
+struct Card(std::fs::File);
+
+impl AsFd for Card {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl drm::Device for Card {}
+impl drm::control::Device for Card {}
+
+impl Dumb {
+    /// Makes a linear buffer on the first card that lets warpr. These "dumb" buffers exist on every
+    /// card that drives a display and, unlike libgbm's, need no graphics driver loaded first,
+    /// which alone takes longer than a capture.
+    fn new(width: u32, height: u32) -> Option<Self> {
+        let mut nodes: Vec<_> = std::fs::read_dir("/dev/dri")
+            .ok()?
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("card"))
+            .map(|e| e.path())
+            .collect();
+        nodes.sort();
+        nodes.iter().find_map(|node| {
+            let file = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(node)
+                .ok()?;
+            let card = Card(file);
+            // Opening a card that no compositor holds right now makes warpr its master, which could
+            // keep one from taking it. Fails, as it should, when warpr is not.
+            let _ = drm::Device::release_master_lock(&card);
+            // The format is only noted down by the crate: all that counts is 32 bits a pixel.
+            let buffer = card
+                .create_dumb_buffer((width, height), DrmFourcc::Xrgb8888, 32)
+                .ok()?;
+            let stride = buffer.pitch();
+            let fd = card
+                .buffer_to_prime_fd(buffer.handle(), drm::CLOEXEC | drm::RDWR)
+                .ok()?;
+            // The mapping borrows this description, of a few bytes, for as long as it lives. The
+            // card itself need not stay open.
+            let map = card.map_dumb_buffer(Box::leak(Box::new(buffer))).ok()?;
+            Some(Self {
+                map,
+                fd,
+                stride,
+                finished: OnceCell::new(),
+            })
+        })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.finished.get_or_init(|| {
+            use rustix::event::{PollFd, PollFlags, Timespec, poll};
+            // The compositor reports a frame ready once the card has been told to draw it. The
+            // buffer polls readable when that is done.
+            let limit = Timespec {
+                tv_sec: 0,
+                tv_nsec: 500_000_000,
+            };
+            let _ = poll(&mut [PollFd::new(&self.fd, PollFlags::IN)], Some(&limit));
+        });
+        &self.map
+    }
+}
+
+enum Memory {
+    Shm(RefCell<RawPool>),
+    Dumb(Dumb),
+}
+
+/// A frame as the compositor copied it, and the buffer it is in.
+struct Raw {
+    memory: Memory,
+    buffer: wl_buffer::WlBuffer,
+    frame: Frame,
+    y_invert: bool,
+}
+
+impl Raw {
+    fn read<T>(&self, f: impl FnOnce(&[u8]) -> T) -> T {
+        match &self.memory {
+            Memory::Shm(pool) => f(pool.borrow_mut().mmap()),
+            Memory::Dumb(dumb) => f(dumb.bytes()),
+        }
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+    }
+}
+
+/// An output frozen in the buffer the compositor copied it to, for showing as it is.
+pub struct Picture {
+    raw: Raw,
+    transform: Transform,
+    /// The size upright, in device pixels.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Picture {
+    pub fn buffer(&self) -> &wl_buffer::WlBuffer {
+        &self.raw.buffer
+    }
+
+    /// The transform that a surface showing the buffer must declare for it to be upright.
+    pub fn buffer_transform(&self) -> Transform {
+        if self.raw.y_invert {
+            with_y_invert(self.transform)
+        } else {
+            self.transform
+        }
+    }
+
+    /// The red, green and blue of the upright pixel at `x, y`, if that is inside the picture.
+    pub fn rgb(&self, x: i64, y: i64) -> Option<(u8, u8, u8)> {
+        if x < 0 || y < 0 || x >= self.width as i64 || y >= self.height as i64 {
+            return None;
+        }
+        let Frame {
+            format,
+            width,
+            height,
+            stride,
+        } = self.raw.frame;
+        let (x, y) = source(
+            self.transform,
+            self.raw.y_invert,
+            (width as usize, height as usize),
+            (x as usize, y as usize),
+        );
+        let bpp = bytes_per_pixel(format)? as usize;
+        let at = y * stride as usize + x * bpp;
+        self.raw.read(|bytes| {
+            let [b, g, r, _] = bgra(format, bytes.get(at..at + bpp)?);
+            Some((r, g, b))
+        })
+    }
+}
+
+/// A capture for a [`Picture`], before its output's transform is known.
+pub struct Frozen(Raw);
+
+impl Frozen {
+    /// The size as the output scans it out, before any transform.
+    pub fn size(&self) -> (i32, i32) {
+        (self.0.frame.width as i32, self.0.frame.height as i32)
+    }
+
+    pub fn upright(self, transform: Transform) -> Picture {
+        let Frame { width, height, .. } = self.0.frame;
+        let (width, height) = if turned(transform) {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        Picture {
+            raw: self.0,
+            transform,
+            width,
+            height,
+        }
+    }
+}
+
 struct State {
-    shm_pool: SlotPool,
-    buffer: Option<Buffer>,
+    /// The layout to use with shared memory.
     frame: Option<Frame>,
+    /// The layout to use with graphics memory, its stride still to be found.
+    dmabuf: Option<Frame>,
+    /// Every layout has been offered.
+    offered: bool,
+    /// Whether the compositor took the graphics memory, once it has said.
+    imported: Option<Option<wl_buffer::WlBuffer>>,
     y_invert: bool,
     /// Some once the capture has ended, well or not.
     result: Option<Result<()>>,
 }
 
-impl State {
-    /// Asks for the frame to be copied into a buffer of the advertised shape.
-    fn copy(&mut self, proxy: &ZwlrScreencopyFrameV1) {
-        let Some(frame) = self.frame else {
-            self.result = Some(Err(anyhow!(
-                "the compositor offers no shared memory format warpr can read"
-            )));
-            return;
-        };
-        match self.shm_pool.create_buffer(
-            frame.width as i32,
-            frame.height as i32,
-            frame.stride as i32,
-            frame.format,
-        ) {
-            Ok((buffer, _)) => {
-                proxy.copy(buffer.wl_buffer());
-                self.buffer = Some(buffer);
-            }
-            Err(e) => self.result = Some(Err(anyhow!("allocating the capture buffer: {e}"))),
+/// The 32-bit formats have the same codes in wl_shm and in DRM, all but the first two.
+fn shm_format(fourcc: u32) -> Option<wl_shm::Format> {
+    let format = match DrmFourcc::try_from(fourcc) {
+        Ok(DrmFourcc::Argb8888) => wl_shm::Format::Argb8888,
+        Ok(DrmFourcc::Xrgb8888) => wl_shm::Format::Xrgb8888,
+        _ => wl_shm::Format::try_from(fourcc).ok()?,
+    };
+    (bytes_per_pixel(format) == Some(4)).then_some(format)
+}
+
+/// The DRM code of a format from `shm_format`.
+fn fourcc(format: wl_shm::Format) -> u32 {
+    match format {
+        wl_shm::Format::Argb8888 => DrmFourcc::Argb8888 as u32,
+        wl_shm::Format::Xrgb8888 => DrmFourcc::Xrgb8888 as u32,
+        other => other.into(),
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        _: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufV1, ()> for State {
+    fn event(
+        _: &mut Self,
+        _: &ZwpLinuxDmabufV1,
+        _: <ZwpLinuxDmabufV1 as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<ZwpLinuxBufferParamsV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_linux_buffer_params_v1::Event;
+        match event {
+            Event::Created { buffer } => state.imported = Some(Some(buffer)),
+            Event::Failed => state.imported = Some(None),
+            _ => {}
         }
     }
+
+    event_created_child!(State, ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (wl_buffer::WlBuffer, ()),
+    ]);
 }
 
 impl Dispatch<ZwlrScreencopyManagerV1, ()> for State {
@@ -242,11 +520,21 @@ impl Dispatch<ZwlrScreencopyFrameV1, ()> for State {
                     });
                 }
                 // Before version 3 this is the only offer.
-                if proxy.version() < 3 {
-                    state.copy(proxy);
-                }
+                state.offered |= proxy.version() < 3;
             }
-            Event::BufferDone => state.copy(proxy),
+            Event::LinuxDmabuf {
+                format,
+                width,
+                height,
+            } => {
+                state.dmabuf = shm_format(format).map(|format| Frame {
+                    format,
+                    width,
+                    height,
+                    stride: 0,
+                });
+            }
+            Event::BufferDone => state.offered = true,
             Event::Flags { flags } => {
                 state.y_invert = matches!(flags, WEnum::Value(f) if f.contains(Flags::YInvert));
             }
@@ -279,13 +567,41 @@ pub fn output(
     output: &wl_output::WlOutput,
     transform: Transform,
 ) -> Result<Image> {
+    let raw = capture(conn, globals, shm, output, false, Instant::now() + TIMEOUT)?;
+    raw.read(|bytes| convert(bytes, raw.frame, raw.y_invert, transform))
+}
+
+/// Captures the whole of `output`, without the cursor, for showing it frozen.
+pub fn freeze(
+    conn: &Connection,
+    globals: &GlobalList,
+    shm: &Shm,
+    output: &wl_output::WlOutput,
+) -> Result<Frozen> {
+    // Reading much of the graphics memory is slow, but here only a lens full is ever read.
+    let deadline = Instant::now() + TIMEOUT;
+    capture(conn, globals, shm, output, true, deadline)
+        .or_else(|_| capture(conn, globals, shm, output, false, deadline))
+        .map(Frozen)
+}
+
+/// Captures into graphics memory, if `graphics` and that can be had, or shared memory.
+fn capture(
+    conn: &Connection,
+    globals: &GlobalList,
+    shm: &Shm,
+    output: &wl_output::WlOutput,
+    graphics: bool,
+    deadline: Instant,
+) -> Result<Raw> {
     let queue = conn.new_event_queue::<State>();
     let qh = queue.handle();
     let manager: ZwlrScreencopyManagerV1 = globals.bind(&qh, 1..=3, ()).context(MISSING)?;
     let mut state = State {
-        shm_pool: SlotPool::new(1 << 20, shm).context("creating the shared memory pool")?,
-        buffer: None,
         frame: None,
+        dmabuf: None,
+        offered: false,
+        imported: None,
         y_invert: false,
         result: None,
     };
@@ -294,30 +610,80 @@ pub fn output(
     WaylandSource::new(conn.clone(), queue)
         .insert(event_loop.handle())
         .map_err(|e| anyhow!("watching the Wayland socket: {}", e.error))?;
-    let frame = manager.capture_output(0, output, &qh, ());
-    let deadline = Instant::now() + TIMEOUT;
-    while state.result.is_none() {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            break;
+    let mut wait = |state: &mut State, until: fn(&State) -> bool| -> Result<()> {
+        while !until(state) {
+            if let Some(Err(e)) = state.result.take_if(|r| r.is_err()) {
+                return Err(e);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                bail!("timed out waiting for the compositor to capture the output");
+            }
+            event_loop
+                .dispatch(Some(left), state)
+                .context("Wayland connection")?;
         }
-        event_loop
-            .dispatch(Some(left), &mut state)
-            .context("Wayland connection")?;
-    }
-    frame.destroy();
-    manager.destroy();
-    state
-        .result
-        .take()
-        .context("timed out waiting for the compositor to capture the output")??;
-    let (Some(layout), Some(buffer)) = (state.frame, state.buffer.take()) else {
-        bail!("the compositor reported a capture without one being made");
+        Ok(())
     };
-    let bytes = buffer
-        .canvas(&mut state.shm_pool)
-        .context("reading the capture buffer")?;
-    convert(bytes, layout, state.y_invert, transform)
+
+    let proxy = manager.capture_output(0, output, &qh, ());
+    wait(&mut state, |s| s.offered)?;
+
+    let mut target = None;
+    if graphics
+        && let Some(mut frame) = state.dmabuf
+        && let Ok(linux_dmabuf) = globals.bind::<ZwpLinuxDmabufV1, _, _>(&qh, 2..=3, ())
+        && let Some(dumb) = Dumb::new(frame.width, frame.height)
+    {
+        frame.stride = dumb.stride;
+        let params = linux_dmabuf.create_params(&qh, ());
+        // One plane from the start of the buffer, with the linear modifier, 0.
+        params.add(dumb.fd.as_fd(), 0, 0, dumb.stride, 0, 0);
+        params.create(
+            frame.width as i32,
+            frame.height as i32,
+            fourcc(frame.format),
+            zwp_linux_buffer_params_v1::Flags::empty(),
+        );
+        wait(&mut state, |s| s.imported.is_some())?;
+        params.destroy();
+        linux_dmabuf.destroy();
+        if let Some(buffer) = state.imported.take().flatten() {
+            target = Some((Memory::Dumb(dumb), buffer, frame));
+        }
+    }
+    let (memory, buffer, frame) = match target {
+        Some(target) => target,
+        None => {
+            let frame = state
+                .frame
+                .context("the compositor offers no shared memory format warpr can read")?;
+            let size = frame.stride as usize * frame.height as usize;
+            let mut pool = RawPool::new(size, shm).context("creating the shared memory pool")?;
+            let buffer = pool.create_buffer(
+                0,
+                frame.width as i32,
+                frame.height as i32,
+                frame.stride as i32,
+                frame.format,
+                (),
+                &qh,
+            );
+            (Memory::Shm(RefCell::new(pool)), buffer, frame)
+        }
+    };
+    let mut raw = Raw {
+        memory,
+        buffer,
+        frame,
+        y_invert: false,
+    };
+    proxy.copy(&raw.buffer);
+    wait(&mut state, |s| matches!(s.result, Some(Ok(()))))?;
+    raw.y_invert = state.y_invert;
+    proxy.destroy();
+    manager.destroy();
+    Ok(raw)
 }
 
 #[cfg(test)]
@@ -400,10 +766,83 @@ mod tests {
             };
             let image = convert(&bytes, layout, false, Transform::Normal).unwrap();
             assert_eq!(image.data, [0x33, 0x22, 0x11, 0xff], "{format:?}");
-            assert_eq!(image.rgb(0, 0), Some((0x11, 0x22, 0x33)));
-            assert_eq!(image.rgb(1, 0), None);
-            assert_eq!(image.rgb(0, -1), None);
         }
+    }
+
+    #[test]
+    fn whole_rows_convert_like_single_pixels() {
+        use wl_shm::Format as F;
+        let (w, h, stride) = (5usize, 3usize, 28usize);
+        let bytes: Vec<u8> = (0..stride * h).map(|i| (i * 37 + 11) as u8).collect();
+        for format in [
+            F::Argb8888,
+            F::Xrgb8888,
+            F::Abgr8888,
+            F::Xbgr8888,
+            F::Argb2101010,
+            F::Xrgb2101010,
+            F::Abgr2101010,
+            F::Xbgr2101010,
+        ] {
+            let layout = Frame {
+                format,
+                width: w as u32,
+                height: h as u32,
+                stride: stride as u32,
+            };
+            for y_invert in [false, true] {
+                let mut want = Vec::new();
+                for v in 0..h {
+                    let y = if y_invert { h - 1 - v } else { v };
+                    for x in 0..w {
+                        want.extend(bgra(format, &bytes[y * stride + x * 4..]));
+                    }
+                }
+                let image = convert(&bytes, layout, y_invert, Transform::Normal).unwrap();
+                assert_eq!(image.data, want, "{format:?}, y_invert {y_invert}");
+            }
+        }
+    }
+
+    #[test]
+    fn inverted_frames_are_another_transform() {
+        use Transform as T;
+        let size = (5, 3);
+        for transform in [
+            T::Normal,
+            T::_90,
+            T::_180,
+            T::_270,
+            T::Flipped,
+            T::Flipped90,
+            T::Flipped180,
+            T::Flipped270,
+        ] {
+            let (w, h) = if turned(transform) { (3, 5) } else { size };
+            for at in (0..h).flat_map(|v| (0..w).map(move |u| (u, v))) {
+                assert_eq!(
+                    source(transform, true, size, at),
+                    source(with_y_invert(transform), false, size, at),
+                    "{transform:?} at {at:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_codes_go_both_ways() {
+        for code in [
+            DrmFourcc::Argb8888,
+            DrmFourcc::Xrgb8888,
+            DrmFourcc::Abgr8888,
+            DrmFourcc::Xbgr8888,
+            DrmFourcc::Xrgb2101010,
+            DrmFourcc::Xbgr2101010,
+        ] {
+            assert_eq!(shm_format(code as u32).map(fourcc), Some(code as u32));
+        }
+        assert_eq!(shm_format(DrmFourcc::Rgb888 as u32), None);
+        assert_eq!(shm_format(DrmFourcc::Nv12 as u32), None);
     }
 
     #[test]

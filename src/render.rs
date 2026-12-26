@@ -256,20 +256,6 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Puts `area` back to how `background`, a whole buffer of the same size, has it.
-    pub fn restore(&mut self, area: Damage, background: &[u8]) {
-        let Some(area) = self.clip(area.x0, area.y0, area.x1, area.y1) else {
-            return;
-        };
-        let stride = self.pixmap.width() as usize * 4;
-        let (x0, x1) = (area.x0 as usize * 4, area.x1 as usize * 4);
-        let data = self.pixmap.data_mut();
-        for row in area.y0 as usize..area.y1 as usize {
-            let line = row * stride + x0..row * stride + x1;
-            data[line.clone()].copy_from_slice(&background[line]);
-        }
-    }
-
     /// Device pixels per logical pixel.
     pub fn scale(&self) -> f32 {
         self.scale
@@ -534,14 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn restore_puts_the_background_back() {
-        let background: Vec<u8> = (0..4 * 4 * 4).collect();
-        let mut bytes = background.clone();
+    fn clear_takes_everything_drawn_off() {
+        let mut bytes = vec![0; 4 * 4 * 4];
         let mut canvas = Canvas::new(&mut bytes, 4, 4, 1.0);
         canvas.fill_rect(1.0, 1.0, 2.0, 2.0, Color::rgb(0xffffff));
         let drawn = canvas.drawn().unwrap();
-        canvas.restore(drawn, &background);
-        assert_eq!(bytes, background);
+        canvas.clear(drawn);
+        assert_eq!(bytes, [0; 4 * 4 * 4]);
     }
 
     #[test]

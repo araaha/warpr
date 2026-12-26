@@ -1,6 +1,6 @@
 [package]
 name = "warpr"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.89"
 description = "Keyboard pointer control for wlroots Wayland compositors, after warpd"
@@ -19,6 +19,8 @@ calloop-wayland-source = "0.4"
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 clap = { version = "4.6.10", features = ["derive"] }
 clap_complete = "4.6.12"
+drm = "0.15.0"
+rustix = { version = "1.1.7", features = ["event"] }
 serde = { version = "1.0.230", features = ["derive"] }
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop", "xkbcommon"] }
 tiny-skia = "0.11"
